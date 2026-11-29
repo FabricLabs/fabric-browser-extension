@@ -2,10 +2,9 @@
 
 /**
  * For origins the user trusted via **Connect & register** (see IdentityManager + RegisterWebRTCPeer),
- * the service worker:
- * 1) adds `X-Fabric-Identity` to requests that origin's own pages make to it (declarativeNetRequest,
- *    limited by `initiatorDomains`),
- * 2) aggregates rough request + Content-Length–based byte counts (webRequest observation only).
+ * the service worker counts request and Content-Length bytes for those origins only.
+ * The identity header is not attached: Chrome's initiatorDomains matches subdomains
+ * and ignores the port, so a rule cannot be limited to the trusted origin.
  * No xprv; value mirrors public material already sent in RPC metadata. The trusted
  * origins are a list sealed with the unlocked master (`trustedLists`), so the
  * rules come down when Passport locks and go back up on unlock.
@@ -15,16 +14,13 @@ import { FABRIC_STATE_STORAGE_KEY } from '../constants/fabricExtension';
 import {
   DNR_IDENTITY_HEADER_RULE_ID_MAX,
   DNR_IDENTITY_HEADER_RULE_ID_MIN,
-  FABRIC_TRUSTED_HTTP_ORIGINS_KEY,
-  X_FABRIC_IDENTITY
+  FABRIC_TRUSTED_HTTP_ORIGINS_KEY
 } from '../constants/identityOutband';
 import { formatXFabricIdentityValue } from './identityOutbandValue';
 import { swallowNonFatal } from '../utils/nonFatal';
 import { privateGet } from '../utils/privateStore';
 import { readTrustedList, writeTrustedList } from '../utils/trustedLists';
 import { PASSPORT_MASTER_SESSION_KEY } from '../utils/passportVault';
-
-const ALL_URLS = '<all_urls>';
 
 type SimpleIdentity = { isCurrent?: boolean; publicKeyHex?: string; id?: string };
 
@@ -52,10 +48,6 @@ function getHeader (headers: chrome.webRequest.HttpHeader[] | undefined, name: s
 }
 
 export async function reapplyIdentityOutbandRules (): Promise<void> {
-  if (typeof chrome === 'undefined' || !chrome.declarativeNetRequest?.updateDynamicRules) {
-    return;
-  }
-
   const rawState = await privateGet(FABRIC_STATE_STORAGE_KEY);
   // Sealed with the master: locked, or written by anything else, means no header anywhere.
   const trustList = await readTrustedList(FABRIC_TRUSTED_HTTP_ORIGINS_KEY);
@@ -80,51 +72,20 @@ export async function reapplyIdentityOutbandRules (): Promise<void> {
       : []
   );
 
-  const addRules: chrome.declarativeNetRequest.Rule[] = [];
-  if (valid && trustList.length > 0 && cur) {
-    const value = formatXFabricIdentityValue(cur);
-    const max = Math.min(trustList.length, DNR_IDENTITY_HEADER_RULE_ID_MAX - DNR_IDENTITY_HEADER_RULE_ID_MIN + 1);
-    for (let i = 0; i < max; i++) {
-      const origin = trustList[i];
-      let urlFilter: string;
-      let host: string;
-      try {
-        const u = new URL(origin);
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
-        // `URL#origin` drops a default port, as the URLs DNR matches do.
-        urlFilter = `|${u.origin}/`;
-        host = u.hostname;
-      } catch (err: unknown) {
-        swallowNonFatal('identity-outband-rule-url', err);
-        continue;
-      }
-      const ruleId = DNR_IDENTITY_HEADER_RULE_ID_MIN + i;
-      const R = chrome.declarativeNetRequest.ResourceType;
-      addRules.push({
-        id: ruleId,
-        priority: 1,
-        action: {
-          type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
-          requestHeaders: [
-            { header: X_FABRIC_IDENTITY, operation: chrome.declarativeNetRequest.HeaderOperation.SET, value }
-          ]
-        },
-        /* Only requests the trusted site makes itself: another site loading it
-         * (or linking to it) must not learn who the user is. Omit websocket/upgrade
-         * paths — header injection targets normal document + asset requests. */
-        condition: { urlFilter, initiatorDomains: [host], resourceTypes: [R.MAIN_FRAME, R.SUB_FRAME, R.XMLHTTPREQUEST, R.OTHER, R.IMAGE, R.SCRIPT, R.STYLESHEET, R.MEDIA, R.FONT, R.PING, R.OBJECT] }
+  // Chrome's initiatorDomains matches every subdomain of the host and ignores
+  // the port, so a header rule cannot be limited to the trusted origin. Do not
+  // install one. Clearing the reserved ids drops any rule from an older build.
+  if (typeof chrome !== 'undefined' && chrome.declarativeNetRequest?.updateDynamicRules) {
+    try {
+      await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: allReservedRuleIds(),
+        addRules: []
       });
+    } catch (e: unknown) {
+      console.warn('[FABRIC:OUTBAND] updateDynamicRules failed', e);
     }
   }
-
-  try {
-    await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: allReservedRuleIds(),
-      addRules
-    });
-  } catch (e: unknown) {
-    console.warn('[FABRIC:OUTBAND] updateDynamicRules failed', e);
-  }
+  syncTrafficListeners([...trafficOrigins]);
 }
 
 function touchTraffic (origin: string, addBytes: number): void {
@@ -197,40 +158,57 @@ export function initIdentityOutband (): void {
     });
   }
 
-  if (typeof chrome === 'undefined' || !chrome.webRequest?.onBeforeRequest) {
-    return;
+}
+
+type TrafficDetails = { url: string; responseHeaders?: chrome.webRequest.HttpHeader[] };
+
+let requestListener: ((details: TrafficDetails) => void) | null = null;
+let headersListener: ((details: TrafficDetails) => void) | null = null;
+
+/** Count traffic only for the trusted origins, not every URL. */
+function syncTrafficListeners (origins: string[]): void {
+  const wr = typeof chrome !== 'undefined' ? chrome.webRequest : undefined;
+  if (!wr?.onBeforeRequest || !wr.onHeadersReceived) return;
+  if (requestListener) {
+    wr.onBeforeRequest.removeListener(requestListener);
+    requestListener = null;
   }
-
-  const filter: chrome.webRequest.RequestFilter = { urls: [ALL_URLS] };
-
-  chrome.webRequest.onBeforeRequest.addListener(
-    (d) => {
-      try {
-        const origin = new URL(d.url).origin;
-        if (!trafficOrigins.has(origin)) return;
-        touchTraffic(origin, 0);
-      } catch (err: unknown) {
-        swallowNonFatal('identity-traffic-on-before', err);
+  if (headersListener) {
+    wr.onHeadersReceived.removeListener(headersListener);
+    headersListener = null;
+  }
+  const urls = origins.filter((origin) => {
+    try {
+      const u = new URL(origin);
+      return u.protocol === 'http:' || u.protocol === 'https:';
+    } catch (err: unknown) {
+      swallowNonFatal('identity-traffic-url', err);
+      return false;
+    }
+  }).map((origin) => `${origin}/*`);
+  if (!urls.length) return;
+  requestListener = (d) => {
+    try {
+      const origin = new URL(d.url).origin;
+      if (!trafficOrigins.has(origin)) return;
+      touchTraffic(origin, 0);
+    } catch (err: unknown) {
+      swallowNonFatal('identity-traffic-on-before', err);
+    }
+  };
+  headersListener = (d) => {
+    try {
+      const origin = new URL(d.url).origin;
+      if (!trafficOrigins.has(origin)) return;
+      const cl = getHeader(d.responseHeaders, 'content-length');
+      if (cl) {
+        const n = parseInt(cl, 10);
+        if (Number.isFinite(n) && n > 0) addResponseBytes(origin, n);
       }
-    },
-    filter
-  );
-
-  chrome.webRequest.onHeadersReceived.addListener(
-    (d) => {
-      try {
-        const origin = new URL(d.url).origin;
-        if (!trafficOrigins.has(origin)) return;
-        const cl = getHeader(d.responseHeaders, 'content-length');
-        if (cl) {
-          const n = parseInt(cl, 10);
-          if (Number.isFinite(n) && n > 0) addResponseBytes(origin, n);
-        }
-      } catch (err: unknown) {
-        swallowNonFatal('identity-traffic-on-headers', err);
-      }
-    },
-    filter,
-    ['responseHeaders']
-  );
+    } catch (err: unknown) {
+      swallowNonFatal('identity-traffic-on-headers', err);
+    }
+  };
+  wr.onBeforeRequest.addListener(requestListener, { urls });
+  wr.onHeadersReceived.addListener(headersListener, { urls }, ['responseHeaders']);
 }

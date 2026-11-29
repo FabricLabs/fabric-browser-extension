@@ -56,7 +56,7 @@ import {
   cosignerPrivateKeyHex,
   createVault,
   currentView,
-  forgetMaster,
+  lockPassport,
   generateSeedPhrase,
   isAccountVault,
   masterFromSeedPhrase,
@@ -580,7 +580,7 @@ const IdentityManager = () => {
       if (prev && timedOut) setShowAutoLockBanner(true);
       return null;
     });
-    void forgetMaster();
+    void lockPassport();
     setSeedPhrase(sp => {
       if (sp) setShowAutoLockBanner(true);
       return null;
@@ -889,7 +889,7 @@ const IdentityManager = () => {
       setMasterXprv(null);
       setSelectedKey(null);
       setBalances({});
-      await forgetMaster();
+      await lockPassport();
 
       const state: StorageState = {
         v: 2,
@@ -1234,7 +1234,7 @@ const IdentityManager = () => {
         try {
           const content = e.target?.result as string;
           const restored = readVaultBackup(JSON.parse(content));
-          await forgetMaster();
+          await lockPassport();
           setMasterXprv(null);
           setSelectedKey(null);
           setBalances({});

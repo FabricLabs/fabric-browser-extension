@@ -442,3 +442,15 @@ export async function forgetMaster (): Promise<void> {
   const { unbindDatastore } = require('../background/encryptedDatastore');
   await unbindDatastore();
 }
+
+/** Lock, then ask the service worker to drop peer sessions and waiting sign-ins. */
+export async function lockPassport (): Promise<void> {
+  await forgetMaster();
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    try {
+      await chrome.runtime.sendMessage({ type: 'FABRIC_PASSPORT_LOCK' });
+    } catch {
+      // The worker applies the same drop when the master leaves session storage.
+    }
+  }
+}

@@ -112,6 +112,7 @@ export function readPageChallenge (
   const read = core.passport.readChallenge(uri, { now });
   if (!read.ok) return { ok: false, error: String(read.error || 'invalid_challenge') };
   const c = read.challenge;
+  if (c.v === core.passport.PASSPORT_PEER_VERSION) return { ok: false, error: 'peer_challenge' };
   if (c.origin !== origin) return { ok: false, error: 'origin_mismatch' };
   return {
     ok: true,

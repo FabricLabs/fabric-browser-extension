@@ -27,7 +27,6 @@ import {
   PASSPORT_PEER_SESSION,
   PASSPORT_PROTOCOL
 } from './constants/siteLogin';
-import { installFabric402FetchInterceptor } from './content/fabric402FetchPatch';
 import { swallowNonFatal } from './utils/nonFatal';
 
 declare global {
@@ -44,8 +43,6 @@ window.fabricExtension = {
   id: chrome.runtime.id,
   chrome: chrome
 };
-
-installFabric402FetchInterceptor();
 
 /**
  * A page asks whether Passport runs here: `{ source: 'fabric-site', type:

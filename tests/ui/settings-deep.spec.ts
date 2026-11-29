@@ -18,9 +18,11 @@ test.describe('@fabric/passport Settings (deep)', () => {
       await page.getByRole('button', { name: /^Settings$/ }).click();
       await expect(page.locator('.message .header').filter({ hasText: /^Settings$/ })).toBeVisible();
       await expect(page.getByRole('navigation', { name: 'Settings sections' })).toBeVisible();
-      for (const section of ['Lock', 'Security', 'Bitcoin', 'Fabric', 'Pages', 'Budget', 'About']) {
+      for (const section of ['Lock', 'Security', 'Bitcoin', 'Fabric', 'About']) {
         await expect(page.getByRole('button', { name: section, exact: true })).toBeVisible();
       }
+      await expect(page.getByRole('button', { name: 'Pages', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Budget', exact: true })).toHaveCount(0);
       await expect(page.getByPlaceholder('https://hub.fabric.pub or http://127.0.0.1:3003')).toHaveCount(0);
 
       await page.getByRole('button', { name: 'Lock', exact: true }).click();
@@ -39,14 +41,6 @@ test.describe('@fabric/passport Settings (deep)', () => {
       await expect(page.getByRole('heading', { name: /^Fabric Nodes$/i, level: 4 })).toBeVisible();
       await expect(page.getByText(/WebRTC data channels use the Hub WebSocket/i)).toBeVisible();
       await expect(page.getByPlaceholder('https://hub.fabric.pub or http://127.0.0.1:3003')).toBeVisible();
-      await page.getByRole('button', { name: /^All settings$/ }).click();
-
-      await page.getByRole('button', { name: 'Pages', exact: true }).click();
-      await expect(page.getByRole('heading', { name: /^Page index$/i, level: 4 })).toBeVisible();
-      await page.getByRole('button', { name: /^All settings$/ }).click();
-
-      await page.getByRole('button', { name: 'Budget', exact: true }).click();
-      await expect(page.getByRole('heading', { name: /^Budget agent$/i, level: 4 })).toBeVisible();
       await page.getByRole('button', { name: /^All settings$/ }).click();
 
       await page.getByRole('button', { name: 'Security', exact: true }).click();

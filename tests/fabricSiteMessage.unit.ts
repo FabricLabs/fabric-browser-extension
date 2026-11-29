@@ -63,6 +63,16 @@ describe('fabricSiteMessage', function () {
     assert.ok(!readPageChallenge(c.uri, 'http://shop.example').ok);
     const expired = passport.createChallenge({ origin: SITE, now: Date.now() - 10 * 60 * 1000, ttlMs: 60000 });
     assert.ok(!readPageChallenge(expired.uri, SITE).ok);
+
+    const peerKey = new Key();
+    const peerChallenge = passport.createPeerChallenge({
+      peer: peerKey.pubkey,
+      clientNonce: 'ab'.repeat(32),
+      origin: SITE,
+      homes: []
+    }, peerKey);
+    const peerRead = readPageChallenge(peerChallenge.uri, SITE);
+    assert.deepStrictEqual(peerRead, { ok: false, error: 'peer_challenge' });
   });
 
   it('signs with the chosen account and shares only what was asked and ticked', function () {

@@ -13,7 +13,7 @@ The Fabric Browser Extension is a cryptocurrency wallet and identity management 
 - Secure Storage
   - AES-GCM encryption for sensitive data
   - Password-protected wallet access
-  - LevelDB for local data persistence
+  - IndexedDB for local data persistence
 - Chain Management
   - Enable/Disable specific chains per identity
   - Configurable chain settings
@@ -27,7 +27,6 @@ The Fabric Browser Extension is a cryptocurrency wallet and identity management 
 
 ### Frontend Framework
 - React 18.2.0
-- React Router DOM 6.30.0
 - Semantic UI React 2.1.5 (UI components)
 - TypeScript 5.3.3
 

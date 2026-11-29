@@ -76,6 +76,8 @@ const TerserPlugin = require('terser-webpack-plugin');
 
 module.exports = (env, argv) => {
   const isProduction = (env && env.NODE_ENV === 'production') || process.env.NODE_ENV === 'production' || (argv && argv.mode === 'production');
+  // File Storage (page capture, page index, budget agent) stays out of the release build.
+  const fileStorageOn = process.env.PASSPORT_FILE_STORAGE === '1';
   return {
     mode: isProduction ? 'production' : 'development',
     entry: {
@@ -271,6 +273,10 @@ module.exports = (env, argv) => {
       new webpack.NormalModuleReplacementPlugin(
         /[\\/](@fabric[\\/]core|fabric-clean)[\\/]functions[\\/]fabricNativeAccel\.js$/,
         path.resolve(__dirname, 'shims/fabricNativeAccel.browser.js')
+      ),
+      !fileStorageOn && new webpack.NormalModuleReplacementPlugin(
+        /[\\/]src[\\/]features[\\/]fileStorage\.ts$/,
+        path.resolve(__dirname, 'src/features/fileStorage.off.ts')
       ),
       new HtmlWebpackPlugin({
         filename: 'popup.html',

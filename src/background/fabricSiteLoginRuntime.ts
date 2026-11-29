@@ -42,6 +42,7 @@ import {
   abandonPeerSignIn,
   finishPeerSignIn,
   holdSessionKey,
+  lockPeerSessions,
   newSessionKey,
   requestPeerChallenge,
   type PeerSessionView
@@ -79,6 +80,13 @@ export type PendingPassportRow = {
   /** Peer sign-in: the socket the challenge came on. */
   connId?: string;
   endpoint?: string;
+  /**
+   * `contact`: the user has not yet allowed Passport to open a socket.
+   * Absent once a signed challenge is in hand.
+   */
+  phase?: 'contact';
+  /** Hosts named by the page, kept until the user allows contact. */
+  endpoints?: string[];
 };
 
 /** Most sign-ins waiting at once, over all tabs. */
@@ -318,11 +326,12 @@ export async function queuePassportChallenge (
   return serialized(async () => {
     const rows = await readPendingPassport();
     const replaced = rows.filter((r) => r.key !== row.key && r.origin === row.origin);
+    const sameFrame = rows.filter((r) => r.key === row.key);
     const others = rows.filter((r) => r.key !== row.key && r.origin !== row.origin);
     if (others.length >= MAX_PENDING_PASSPORT) return { ok: false as const, error: 'busy' };
     if (!(await claimNonce(row.nonce, row.expiresAt))) return { ok: false as const, error: 'challenge_replayed' };
     await writePendingPassport([...others, row]);
-    for (const old of replaced) {
+    for (const old of [...replaced, ...sameFrame]) {
       deliverToPage(old, { ok: false, error: 'replaced' });
       if (old.kind === 'peer') void abandonPeerSignIn(old);
     }
@@ -331,9 +340,9 @@ export async function queuePassportChallenge (
 }
 
 /**
- * A page asks Passport to sign in to a peer (`PASSPORT_PEER_CONNECT`):
- * connect, read the peer's signed challenge, make a session key, and queue
- * the sign-in for the popup like a site's.
+ * A page asks Passport to sign in to a peer (`PASSPORT_PEER_CONNECT`).
+ * Queue it for the popup first. The socket opens only after the user allows
+ * contact (`beginPeerContact`).
  * @param m Content-script message `{ requestId, endpoints, peer?, request?, purpose? }`.
  */
 export async function queuePeerConnect (
@@ -351,16 +360,8 @@ export async function queuePeerConnect (
   const asked = readPeerConnectRequest(m);
   if (!asked.ok) return asked;
   if (!(await frameAncestorsOk(sender))) return { ok: false, error: 'cross_origin_frame' };
-  const got = await requestPeerChallenge({
-    endpoints: asked.connect.endpoints,
-    peer: asked.connect.peer,
-    origin,
-    request: asked.connect.request
-  });
-  if (!got.ok) return got;
-  const c = got.challenge;
-  const sessionKey = newSessionKey();
   const frameId = typeof sender.frameId === 'number' ? sender.frameId : 0;
+  const now = Date.now();
   const row: PendingPassportRow = {
     key: `${sender.tab.id}:${frameId}`,
     requestId,
@@ -368,36 +369,27 @@ export async function queuePeerConnect (
     frameId,
     tabTitle: sanitizeSitePurpose(sender.tab.title),
     origin,
-    challenge: c.uri,
-    challengeHash: c.hash,
-    nonce: c.nonce,
-    purpose: sanitizeSitePurpose(c.purpose) || asked.connect.purpose,
-    network: c.network,
-    request: c.request as PassportDisclosure[],
-    siteAuthor: c.peer.slice(2),
-    expiresAt: c.expiresAt,
-    createdAt: Date.now(),
+    challenge: '',
+    challengeHash: '',
+    nonce: '',
+    purpose: asked.connect.purpose,
+    network: null,
+    request: asked.connect.request,
+    siteAuthor: null,
+    expiresAt: now + 2 * 60 * 1000,
+    createdAt: now,
     kind: 'peer',
-    peer: c.peer,
+    phase: 'contact',
+    peer: asked.connect.peer,
     peerNamed: !!asked.connect.peer,
-    homes: c.homes,
-    sessionKey: sessionKey.pubkey,
-    connId: c.connId,
-    endpoint: c.endpoint
+    endpoints: asked.connect.endpoints
   };
-  try {
-    await holdSessionKey(requestId, sessionKey.privateHex, row.expiresAt);
-  } catch (err: unknown) {
-    await abandonPeerSignIn(row);
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-  const queued = await serialized(async () => {
+  return serialized(async () => {
     const rows = await readPendingPassport();
     const replaced = rows.filter((r) => r.key !== row.key && r.origin === row.origin);
     const sameFrame = rows.filter((r) => r.key === row.key);
     const others = rows.filter((r) => r.key !== row.key && r.origin !== row.origin);
     if (others.length >= MAX_PENDING_PASSPORT) return { ok: false as const, error: 'busy' };
-    if (!(await claimNonce(row.nonce, row.expiresAt))) return { ok: false as const, error: 'challenge_replayed' };
     await writePendingPassport([...others, row]);
     for (const old of [...replaced, ...sameFrame]) {
       deliverToPage(old, { ok: false, error: 'replaced' });
@@ -405,8 +397,86 @@ export async function queuePeerConnect (
     }
     return { ok: true as const, row };
   });
-  if (!queued.ok) await abandonPeerSignIn(row);
-  return queued;
+}
+
+/**
+ * The user allowed contact. Open the socket only now, and keep one error
+ * until the peer's signed challenge verifies.
+ */
+export async function beginPeerContact (m: Record<string, unknown>): Promise<{ ok: true } | Fail> {
+  const key = typeof m.key === 'string' ? m.key : '';
+  const requestId = typeof m.requestId === 'string' ? m.requestId : undefined;
+  const row = await peekPending(key, requestId);
+  if (!row || row.kind !== 'peer' || row.phase !== 'contact') return { ok: false, error: 'no pending sign-in' };
+  const got = await requestPeerChallenge({
+    endpoints: row.endpoints || [],
+    peer: row.peer || null,
+    origin: row.origin,
+    request: row.request
+  });
+  if (!got.ok) {
+    await takePending(row.key, row.requestId);
+    deliverToPage(row, { ok: false, error: 'peer_unreachable' });
+    return { ok: false, error: 'peer_unreachable' };
+  }
+  const c = got.challenge;
+  const sessionKey = newSessionKey();
+  const next: PendingPassportRow = {
+    ...row,
+    phase: undefined,
+    endpoints: undefined,
+    challenge: c.uri,
+    challengeHash: c.hash,
+    nonce: c.nonce,
+    purpose: sanitizeSitePurpose(c.purpose) || row.purpose,
+    network: c.network,
+    request: c.request as PassportDisclosure[],
+    siteAuthor: c.peer.slice(2),
+    expiresAt: c.expiresAt,
+    peer: c.peer,
+    peerNamed: row.peerNamed,
+    homes: c.homes,
+    sessionKey: sessionKey.pubkey,
+    connId: c.connId,
+    endpoint: c.endpoint
+  };
+  try {
+    await holdSessionKey(row.requestId, sessionKey.privateHex, next.expiresAt);
+  } catch (err: unknown) {
+    await abandonPeerSignIn(next);
+    await takePending(row.key, row.requestId);
+    deliverToPage(row, { ok: false, error: 'peer_unreachable' });
+    swallowNonFatal('peer-contact-key', err);
+    return { ok: false, error: 'peer_unreachable' };
+  }
+  if (!(await claimNonce(next.nonce, next.expiresAt))) {
+    await abandonPeerSignIn(next);
+    await takePending(row.key, row.requestId);
+    deliverToPage(row, { ok: false, error: 'challenge_replayed' });
+    return { ok: false, error: 'challenge_replayed' };
+  }
+  const kept = await serialized(async () => {
+    const rows = await readPendingPassport();
+    if (!rows.some((r) => r.key === row.key && r.requestId === row.requestId && r.phase === 'contact')) return false;
+    await writePendingPassport(rows.map((r) => (r.key === row.key && r.requestId === row.requestId ? next : r)));
+    return true;
+  });
+  if (!kept) {
+    await abandonPeerSignIn(next);
+    return { ok: false, error: 'no pending sign-in' };
+  }
+  return { ok: true };
+}
+
+/** Lock: end every open peer session and every sign-in still waiting. */
+export async function dropSignInsOnLock (): Promise<void> {
+  await lockPeerSessions();
+  const rows = await readPendingPassport();
+  await writePendingPassport([]);
+  for (const row of rows) {
+    deliverToPage(row, { ok: false, error: 'locked' });
+    if (row.kind === 'peer') await abandonPeerSignIn(row);
+  }
 }
 
 async function takePending (key: string, requestId?: string): Promise<PendingPassportRow | null> {
@@ -469,6 +539,7 @@ export async function answerPassport (m: Record<string, unknown>): Promise<{ ok:
   }
   const row = await peekPending(key, requestId);
   if (!row) return { ok: false, error: 'no pending sign-in' };
+  if (row.phase === 'contact') return { ok: false, error: 'contact_first' };
   const verified = verifyPageAssertion(m.assertion, { ...expectationsFor(row), signers: [PASSPORT_SIGNER] });
   if (!verified.ok) return verified;
   if (Date.now() >= row.expiresAt) {

@@ -44,7 +44,7 @@
     "@fabric/http": "FabricLabs/fabric-http#feature/passport",
     "bip32": "=5.0.1",
     "bip39": "=3.1.2",
-    "bitcoinjs-lib": "=6.1.10",
+    "bitcoinjs-lib": "=7.0.5",
     "tiny-secp256k1": "=2.2.5"
   },
   "devDependencies": {
@@ -100,6 +100,7 @@
     "webpack-node-externals": "=3.0.0"
   },
   "overrides": {
+    "bitcoinjs-lib": "=7.0.5",
     "glob@>=9.0.0 <14.0.2": "=14.0.6",
     "minimatch@>=9.0.0 <11.0.1": "=11.0.9",
     "page": {

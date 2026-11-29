@@ -16,19 +16,16 @@ Living queue for this repo. Detail and closed items live in [SECURITY.md](../SEC
    needs a written justification. Options and trade-offs: [AUDIT.md](../AUDIT.md)
    Known gaps #1. **Do not narrow unilaterally** — it breaks arbitrary-site
    login without a runtime prompt.
-2. **Page-world 402 fetch patch** — `installFabric402FetchInterceptor` is isolated-world today; page `fetch` is not patched until a MAIN-world injector lands. Hub/UI 402 stays on extension UI prompts.
+2. **Page-world 402 fetch patch** — not in the release build. The old interceptor patched the content script's own `fetch`, which pages never call. The popup still shows an invoice a page reports, with the amount decoded from the BOLT11 invoice. Passport does not pay it through the Hub.
 3. **Delegation rendezvous** — a Hub's `/delegations` and mailbox only carry signed frames; possession comes from the delegation keys and the code the user compares, never from a session id or an Origin header.
 4. **Never commit** `assets.pem`, store zips, or unlocked datastores.
 5. **Privacy URL** — listing needs `https://hub.fabric.pub/passport-privacy.html` live (copy `store/privacy.html` onto Hub). Copy-paste pack: [`docs/CHROME_WEB_STORE.md`](CHROME_WEB_STORE.md).
 
 ## Next slices
-- [ ] Bind the background datastore AES key to user unlock.
-  `encryptedDatastore.getOrCreateAesKey` stores a self-generated master key
-  base64 in `chrome.storage.local` **beside** the ciphertext, so `fabricDsSet`
-  is obfuscation not encryption. `setDatastoreMasterKeyFromBytes` is already
-  wired through `fabricBackgroundRuntimeMessages.ts` — remaining work is
-  calling it post-unlock plus migrating existing records. Wallet seed is *not*
-  in this store (master sealed with Argon2id, or 600k PBKDF2 where the linked core lacks it, + AES-GCM). [AUDIT.md](../AUDIT.md) #2.
+- [x] Bind the background datastore AES key to user unlock.
+  `bindDatastoreToMaster` derives the key from the unlocked master and
+  re-encrypts older rows in one write. The leftover
+  `FABRIC_DS_SET_MASTER_KEY` message is gone. [AUDIT.md](../AUDIT.md) gap #2.
 - [x] Confirm whether the shipped webpack bundle actually reaches `elliptic` —
   it doesn't (`crypto` maps to `@fabric/http/functions/browserCrypto`).
   `npm audit` is **0**, full and `--omit=dev` (2026-11-01); overrides in

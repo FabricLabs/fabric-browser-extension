@@ -14,7 +14,7 @@ import {
 import { originOfSender, originOfUrl } from '../utils/fabricSiteMessage';
 import { frameAncestorsOk } from './fabricSiteLoginRuntime';
 import { swallowNonFatal } from '../utils/nonFatal';
-import { attemptPayBolt11ViaActiveFabricNode, type PassportBolt11PayResult } from './passportBolt11Pay';
+import { type PassportBolt11PayResult } from './passportBolt11Pay';
 
 export type PaymentRequest = {
   id: string;
@@ -142,11 +142,10 @@ export async function dismissPayment (id: string, refreshBadge: () => Promise<vo
   await refreshBadge();
 }
 
-/** Pay a queued request through the active Fabric node; it leaves the queue once paid. */
-export async function payPayment (id: string, refreshBadge: () => Promise<void>): Promise<PassportBolt11PayResult> {
-  const request = (await pendingPayments()).find((r) => r.id === id);
-  if (!request) return { ok: false, message: 'That payment request is gone or expired.' };
-  const result = await attemptPayBolt11ViaActiveFabricNode(request.bolt11);
-  if (result.ok) await dismissPayment(id, refreshBadge);
-  return result;
+/**
+ * Paying from the Fabric node called `PayBolt11Invoice` with no authentication,
+ * and the Hub does not implement that method. Copy the invoice or open a wallet.
+ */
+export async function payPayment (_id: string, _refreshBadge: () => Promise<void>): Promise<PassportBolt11PayResult> {
+  return { ok: false, message: 'Open the invoice in a Lightning wallet. Passport does not pay it.' };
 }

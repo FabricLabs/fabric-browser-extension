@@ -29,6 +29,7 @@ import {
   FABRIC_PASSPORT_PEER_SESSIONS_KEY
 } from '../constants/siteLogin';
 import { swallowNonFatal } from '../utils/nonFatal';
+import { PASSPORT_MASTER_SESSION_KEY } from '../utils/passportVault';
 import { createPeerRequest } from '../utils/passportPeerRequest';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -153,6 +154,32 @@ export function sessionView (record: PeerSessionRecord): PeerSessionView {
 
 function sessionArea (): chrome.storage.StorageArea | null {
   return (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.session) || null;
+}
+
+/** True while the lock password has the master open in this browser session. */
+export async function passportUnlocked (): Promise<boolean> {
+  const area = sessionArea();
+  if (!area) return false;
+  const got = await area.get(PASSPORT_MASTER_SESSION_KEY);
+  const master = got && got[PASSPORT_MASTER_SESSION_KEY];
+  return typeof master === 'string' && master.length > 0;
+}
+
+/**
+ * Lock: close every peer socket and forget every session key. A later call
+ * needs a new sign-in after unlock.
+ */
+export async function lockPeerSessions (): Promise<void> {
+  await serialized(async () => {
+    for (const conn of [...conns.values()]) closeConn(conn);
+    sessionConn.clear();
+    const area = sessionArea();
+    if (!area) return;
+    await area.set({
+      [FABRIC_PASSPORT_PEER_SESSIONS_KEY]: {},
+      [FABRIC_PASSPORT_PEER_KEYS_KEY]: {}
+    });
+  });
 }
 
 async function readMap<T> (key: string): Promise<Record<string, T>> {
@@ -399,7 +426,10 @@ export async function requestPeerChallenge (params: {
     };
   } catch (err: unknown) {
     closeConn(conn);
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    // One answer until a signed challenge verifies: status text and timeouts
+    // must not tell a page which host answered.
+    swallowNonFatal('peer-challenge', err);
+    return { ok: false, error: 'peer_unreachable' };
   }
 }
 
@@ -505,6 +535,7 @@ async function socketFor (record: PeerSessionRecord): Promise<Conn> {
  * @param origin The origin the browser reported for the calling frame.
  */
 export async function callPeerSession (m: Record<string, unknown>, origin: string | null): Promise<({ ok: true } & { result: unknown }) | Fail> {
+  if (!(await passportUnlocked())) return { ok: false, error: 'locked' };
   const sessionId = typeof m.sessionId === 'string' ? m.sessionId.toLowerCase() : '';
   const method = typeof m.method === 'string' ? m.method : '';
   if (!/^[0-9a-f]{64}$/.test(sessionId) || !method || method.length > 128) return { ok: false, error: 'invalid_call' };
@@ -568,6 +599,7 @@ export function signableTarget (record: PeerSessionRecord, url: unknown): { ok: 
  * @param origin The origin the browser reported for the calling frame.
  */
 export async function authorizePeerRequest (m: Record<string, unknown>, origin: string | null): Promise<({ ok: true } & { header: string }) | Fail> {
+  if (!(await passportUnlocked())) return { ok: false, error: 'locked' };
   const sessionId = typeof m.sessionId === 'string' ? m.sessionId.toLowerCase() : '';
   if (!/^[0-9a-f]{64}$/.test(sessionId)) return { ok: false, error: 'invalid_request' };
   const record = (await readPeerSessions())[sessionId];

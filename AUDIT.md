@@ -9,6 +9,27 @@ Peer documents: [`@fabric/core` AUDIT.md](https://github.com/FabricLabs/fabric/b
 [`@fabric/http` AUDIT.md](https://github.com/FabricLabs/fabric-http/blob/feature/rsi/AUDIT.md),
 [`@fabric/hub` AUDIT.md](https://github.com/FabricLabs/hub.fabric.pub/blob/feature/rsi/AUDIT.md).
 
+## Release cut (2026-11-27)
+
+Internal review of protocol, extension, and Hub integration. File Storage (page capture, the page index, and the budget agent) is compile-time off unless `PASSPORT_FILE_STORAGE=1`, so those modules are not in the release bundles.
+
+Closed in this cut:
+
+- Locking drops peer sessions, their keys, and open sockets. Calls and signed requests return `locked` until the next sign-in.
+- A page's peer connect waits for an explicit allow before any socket or `POST /sessions/peer`. Failures before a verified peer challenge are `peer_unreachable`.
+- The peer prompt says the page can act as the user until lock. The peer's `homes` list is not shown as assurance.
+- A peer (v3) challenge is refused on the site sign-in path (`peer_challenge`). Replacing a pending sign-in abandons the same frame's peer socket and key.
+- `X-Fabric-Identity` is not installed. Chrome's `initiatorDomains` matches subdomains and ignores port, so a rule cannot be limited to the trusted origin. Traffic counts listen only on the trusted origins.
+- `FABRIC_DS_SET_MASTER_KEY` is removed. Datastore re-encryption writes every row in one set and keeps the legacy key if a row cannot be opened.
+- The dead content-script 402 `fetch` patch is not installed. "Pay from Fabric node" is gone. The prompt shows the BOLT11 amount.
+- `@fabric/http` `authorizeRequest` caps live nonces per session, so one session cannot make every other session get 503.
+
+Left as recorded, not built:
+
+- `PASSPORT_HELLO` still answers with the protocol numbers. Sites need that to start sign-in. It does not include the extension version. Same class of decision as host breadth (gap #1).
+- LAN `http://192.168…` sign-in, a Firefox manifest, the duplicated `createPeerRequest`, and non-hardened per-site derivation.
+- `assets.pem` stays gitignored. If it is present on disk, its mode should be `0600`.
+
 ## Status (2026-11-01)
 
 | Area | Posture |
@@ -21,10 +42,10 @@ Peer documents: [`@fabric/core` AUDIT.md](https://github.com/FabricLabs/fabric/b
 | Site sign-in (Passport v2) | Any HTTPS or loopback page may ask Passport to sign in to **itself**: it posts a `PASSPORT_CHALLENGE` with a `MessagePort` after a `PASSPORT_HELLO` handshake (nothing is marked on the page, and the content script does not log). The content script forwards it only while `navigator.userActivation.isActive`. The background binds it to the origin Chrome reports, walks frame ancestors, allows one per origin at a time, rate-limits the notification, and answers only on that port. A new site gets a pairwise identity by default; the prompt names that choice. The shared account key is the opt-in |
 | Linked signers | Delegation protocol on Fabric messages (`DELEGATION_*`, core `docs/DELEGATION.md`): commit-then-reveal pairing with a six-digit code, scoped and revocable grants, and every `DELEGATION_REQUEST` shown as a notification for the user to sign or decline. Records carry an HMAC keyed from the master |
 | Wallet at rest | Master xprv sealed with **Argon2id (64 MiB, t=2, p=1) + AES-GCM** when the linked core's `sealMaster` reports `ARGON2_MASTER` (core `sealedBlob`); an older PBKDF2 seal is re-sealed on the next unlock. The lock password is at least 12 characters. Cached public keys are checked against the master on unlock, and a locked popup does not derive a receive address. The vault, signed-in sites, delegate bases, and trust lists live in extension-origin IndexedDB. Auto-lock runs from `chrome.alarms` and from `chrome.idle` state `locked` |
-| Background datastore at rest | **Weak by default** — AES-GCM with a self-generated master key stored *in plaintext beside the ciphertext* in `chrome.storage.local`. See Known gaps #2 |
+| Background datastore at rest | **Bound to unlock** — `bindDatastoreToMaster` derives the AES key from the master and re-encrypts older rows. Gap #2 below is closed |
 | Content-script trust | Content scripts are untrusted relative to the background; seed material never leaves the background / popup |
 | CSP | `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` — no remote code |
-| Unit tests | **157 passing** (`npm run test:unit`) — Passport v2 sign-in, delegation (pairing, grants, requests), payment requests, sealed trusted lists, vault re-seal and cache checks, allowlist, ARC publish/evaluate, encrypted datastore, activity auto-lock timestamps, adversarial origins, store listing |
+| Unit tests | **178 passing** (`npm run test:unit`) — Passport v2 sign-in, peer sessions, delegation, payment requests, sealed trusted lists, vault re-seal, allowlist, ARC publish/evaluate, encrypted datastore, activity auto-lock, store listing, page index and budget agent (source only; not in the release bundle) |
 | Extension E2E | Playwright MV3 (`npm run test:extension`, `npm run test:ui`). Headless-shell cannot discover the MV3 service worker; this tree stages headed Chromium + `xvfb-run` |
 | JSON-RPC auth gate | `npm run test:ui:release-gate` — bearer + `POST /services/rpc` per [`@fabric/http` docs/RELEASE_GATE.md](https://github.com/FabricLabs/fabric-http/blob/feature/rsi/docs/RELEASE_GATE.md) |
 | npm audit | **0 findings**, full and `--omit=dev` (56 before the 2026-11-01 toolchain bumps and overrides). See Known gaps #3 |
@@ -51,18 +72,10 @@ Peer documents: [`@fabric/core` AUDIT.md](https://github.com/FabricLabs/fabric/b
    `content.js` to an `optional_host_permissions` grant. **Owner decision required** — do not
    change unilaterally, it is a UX/product trade, and (b)/(c) break
    “log in to any Fabric site” without a runtime prompt.
-2. **Background datastore master key is not password-bound.**
-   `src/background/encryptedDatastore.ts` `getOrCreateAesKey` generates a random
-   32-byte key and persists it base64 in `chrome.storage.local` next to the
-   ciphertext, so `fabricDsSet` is obfuscation — not encryption — against an
-   attacker who can read extension storage. The module docstring says as much.
-   Mitigating facts: the store is documented for “mesh metadata, counters,
-   non-wallet secrets”; the **wallet seed does not live here** (that is the
-   popup Argon2id + AES-GCM path, PBKDF2 until the linked core sets `ARGON2_MASTER`); and
-   `setDatastoreMasterKeyFromBytes` is already wired through
-   `fabricBackgroundRuntimeMessages.ts` so a post-unlock key can replace it.
-   Remaining work is to actually call it after unlock and to migrate existing
-   records. Parallels Hub `docs/OUTSTANDING.md` blocker #3 (at-rest identity KDF).
+2. **Background datastore master key is bound to unlock.** Closed 2026-11-27.
+   `bindDatastoreToMaster` derives the AES key from the unlocked master and
+   re-encrypts older rows in one write. The store stays locked until then.
+   The wallet seed is not in this store.
 3. **`npm audit` is clean, partly through overrides.** The 2026-11-01 pass
    bumped the toolchain (webpack 5.112, webpack-dev-server 6, copy-webpack-plugin
    14, Playwright 1.64, sinon 22, sharp 0.35). There is no Semantic UI build

@@ -6,7 +6,8 @@ import {
   FABRIC_PENDING_PASSPORT_KEY,
   FABRIC_RUNTIME_DELEGATE_SIGN_IN,
   FABRIC_RUNTIME_PASSPORT_ANSWER,
-  FABRIC_RUNTIME_PASSPORT_LIST
+  FABRIC_RUNTIME_PASSPORT_LIST,
+  FABRIC_RUNTIME_PASSPORT_PEER_ALLOW
 } from '../constants/siteLogin';
 import {
   consentedDisclosures,
@@ -102,9 +103,10 @@ export function peerTrustNotice (trust: PeerTrust, named: boolean): { tone: 'war
     };
   }
   if (trust === 'new_site') return { tone: 'warning', text: 'You have signed in to this peer before, but never from this page.' };
-  if (trust === 'home') return { tone: 'info', text: 'The peer lists this page as one of its own.' };
   return { tone: null, text: null };
 }
+
+const PEER_ACTS_AS_YOU = 'This page can call that peer as you, with no further click, until Passport locks.';
 
 /**
  * Approves Passport sign-ins queued by the background, oldest first. Signs
@@ -211,6 +213,20 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
     pull();
   }, [answer, pending, pull]);
 
+  const allowContact = useCallback(async () => {
+    if (!pending || !armed) return;
+    setBusy(true);
+    setError(null);
+    const res = await send<{ ok: boolean; error?: string }>({
+      type: FABRIC_RUNTIME_PASSPORT_PEER_ALLOW,
+      key: pending.key,
+      requestId: pending.requestId
+    });
+    setBusy(false);
+    if (!res || res.ok !== true) setError((res && res.error) || 'Passport could not contact that peer.');
+    pull();
+  }, [pending, armed, pull]);
+
   const approve = useCallback(async () => {
     if (!pending || !armed) return;
     if (!masterXprv) {
@@ -282,6 +298,31 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
 
   if (!pending) return null;
 
+  if (pending.phase === 'contact') {
+    const hosts = (pending.endpoints || []).map((endpoint) => {
+      try { return new URL(endpoint).host; } catch { return endpoint; }
+    });
+    return (
+      <Modal open size="small" closeOnDimmerClick={false}>
+        <Modal.Header>Contact this peer?</Modal.Header>
+        <Modal.Content>
+          <p>
+            This page wants Passport to contact {hosts.length ? hosts.join(', ') : 'a peer it named'}.
+            {' '}{PEER_ACTS_AS_YOU} Nothing is sent until you allow it.
+          </p>
+          {pending.peerNamed && pending.peer ? (
+            <p><strong>Peer key</strong> <code title={pending.peer}>{shortKey(pending.peer)}</code></p>
+          ) : null}
+          {error ? <Message negative size="small">{error}</Message> : null}
+        </Modal.Content>
+        <Modal.Actions>
+          <Button disabled={busy} onClick={() => void reject()} content="Don't allow" />
+          <Button primary disabled={!armed || busy} loading={busy} onClick={() => void allowContact()} content="Allow contact" />
+        </Modal.Actions>
+      </Modal>
+    );
+  }
+
   const left = secondsLeft(pending.expiresAt);
   const purpose = sanitizeSitePurpose(pending.purpose);
   const options = accountOptions(current, accounts);
@@ -302,10 +343,9 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
       <Modal.Content>
         {isPeer ? (
           <p>
-            A page is asking you to sign in to a Fabric peer. Passport has
-            connected to the peer and checked its key; the session stays in
-            Passport, and only that page can use it. Approve only if you
-            started this sign-in.
+            A page is asking you to sign in to a Fabric peer. Passport checked
+            the peer's key. {PEER_ACTS_AS_YOU} Approve only if you started this
+            sign-in.
           </p>
         ) : (
           <p>

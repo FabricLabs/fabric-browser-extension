@@ -95,6 +95,25 @@ describe('Chrome Web Store listing pack', function () {
     assert.ok(html.includes('security@fabric.pub'));
   });
 
+  it('the release bundles leave out page capture and the budget agent', function () {
+    const markers = ['fabric-page-index', 'MarketAgentState', 'FABRIC_PAGE_INDEX_LIST'];
+    const jsDir = path.join(ROOT, 'assets', 'js');
+    const popups = fs.existsSync(jsDir)
+      ? fs.readdirSync(jsDir).filter((name) => /^popup\.[a-f0-9]+\.js$/.test(name)).map((name) => path.join(jsDir, name))
+      : [];
+    const files = [
+      path.join(ROOT, 'assets', 'background', 'serviceWorker.js'),
+      ...popups
+    ].filter((file) => fs.existsSync(file));
+    if (!files.length) this.skip();
+    const text = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+    const expectMarkers = process.env.PASSPORT_FILE_STORAGE === '1';
+    for (const marker of markers) {
+      if (expectMarkers) assert.ok(text.includes(marker), `release build should include ${marker}`);
+      else assert.ok(!text.includes(marker), `release build includes ${marker}`);
+    }
+  });
+
   it('store listing PNGs exist at required sizes', function () {
     const files: Array<[string, number, number]> = [
       ['store/icons/icon-128.png', 128, 128],

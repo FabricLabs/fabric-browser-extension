@@ -11,7 +11,9 @@ import {
   FABRIC_RUNTIME_DELEGATE_SIGN_IN,
   FABRIC_RUNTIME_PASSPORT_ANSWER,
   FABRIC_RUNTIME_PASSPORT_CHALLENGE,
+  FABRIC_PASSPORT_LOCK,
   FABRIC_RUNTIME_PASSPORT_LIST,
+  FABRIC_RUNTIME_PASSPORT_PEER_ALLOW,
   FABRIC_RUNTIME_PASSPORT_PEER_AUTHORIZE,
   FABRIC_RUNTIME_PASSPORT_PEER_CALL,
   FABRIC_RUNTIME_PASSPORT_PEER_CLOSE,
@@ -20,7 +22,9 @@ import {
 import { authorizePeerRequest, callPeerSession, closePeerSession } from './passportPeerSessions';
 import {
   answerPassport,
+  beginPeerContact,
   completeWithDelegate,
+  dropSignInsOnLock,
   queuePassportChallenge,
   surfaceSignIn,
   queuePeerConnect,
@@ -58,10 +62,9 @@ import {
   refreshBadge,
   revokeGrant
 } from './delegation';
-import { findMessageTypeDescriptor, summarizeNotifiablePayload, INVENTORY_RESPONSE, type NotificationPriority } from '../fabric/messageTypes';
-import { getPageIndex } from '../services/pageIndex';
-import { getMarketAgent, configureMarketAgent, tickMarketAgent, persistMarketAgent } from '../services/marketRuntime';
-import { fabricDsGet, fabricDsSet, fabricDsRemove, fabricDsListPrefix, setDatastoreMasterKeyFromBytes } from './encryptedDatastore';
+import { findMessageTypeDescriptor, summarizeNotifiablePayload, type NotificationPriority } from '../fabric/messageTypes';
+import { handleFileStorageMessage } from '../features/fileStorage';
+import { fabricDsGet, fabricDsSet, fabricDsRemove, fabricDsListPrefix } from './encryptedDatastore';
 import {
   getFabricTrafficSnapshot,
   mergeTrustedNodeOrigin,
@@ -218,77 +221,10 @@ export function handleFabricRuntimeMessage (
     return true;
   }
 
-  if (m.type === 'FABRIC_PAGE_INDEX_LIST') {
-    // Hash-only page index rows (root, leaves, provider counts) for the popup.
-    const limit = typeof m.limit === 'number' ? m.limit : 50;
-    void (async () => {
-      const index = getPageIndex();
-      const pages = (await index.listPages()).slice(0, limit);
-      const items = [];
-      for (const page of pages) {
-        const locations = await index.locatePage({ url: page.url, merkleRootHex: page.merkleRootHex });
-        items.push({
-          url: page.url,
-          title: page.title || null,
-          merkleRootHex: page.merkleRootHex,
-          blobTotal: page.blobTotal,
-          size: page.size,
-          providers: locations.reduce((n, l) => n + (l.providers ? l.providers.length : 0), 0),
-          blobs: page.blobs.map((b) => ({ index: b.index, blobHashHex: b.blobHashHex, size: b.size }))
-        });
-      }
-      sendResponse({ ok: true, items });
-    })().catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_MARKET_STATUS') {
-    void getMarketAgent()
-      .then((agent) => sendResponse({ ok: true, status: agent.status() }))
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_MARKET_CONFIGURE') {
-    const patch = (m.settings && typeof m.settings === 'object') ? m.settings as Record<string, number> : {};
-    void configureMarketAgent(patch)
-      .then((agent) => sendResponse({ ok: true, status: agent.status() }))
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_MARKET_WANT') {
-    void getMarketAgent()
-      .then(async (agent) => {
-        const want = agent.want(String(m.merkleRootHex || ''), {
-          documentId: typeof m.documentId === 'string' ? m.documentId : undefined,
-          blobTotal: typeof m.blobTotal === 'number' ? m.blobTotal : undefined,
-          maxSats: typeof m.maxSats === 'number' ? m.maxSats : undefined
-        });
-        const tick = agent.tick();
-        await persistMarketAgent();
-        sendResponse({ ok: true, want, tick, status: agent.status() });
-      })
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_MARKET_FORGET') {
-    void getMarketAgent()
-      .then(async (agent) => {
-        const removed = agent.forget(String(m.merkleRootHex || ''));
-        await persistMarketAgent();
-        sendResponse({ ok: true, removed, status: agent.status() });
-      })
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_MARKET_TICK') {
-    void tickMarketAgent()
-      .then(async (tick) => sendResponse({ ok: true, tick, status: (await getMarketAgent()).status() }))
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
+  {
+    const stored = handleFileStorageMessage(m, sendResponse);
+    if (stored === 'async') return true;
+    if (stored === 'swallow') return false;
   }
 
   if (m.type === 'FABRIC_LIST_ARC_NOTIFICATIONS') {
@@ -319,23 +255,6 @@ export function handleFabricRuntimeMessage (
         })
       }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_DS_SET_MASTER_KEY' && m.rawKeyB64 && typeof m.rawKeyB64 === 'string') {
-    try {
-      const bin = atob(m.rawKeyB64);
-      if (bin.length !== 32) {
-        sendResponse({ error: 'Master key must be 32 bytes (base64 decodes to exactly 32 octets).' });
-        return true;
-      }
-      const buf = new ArrayBuffer(32);
-      const v = new Uint8Array(buf);
-      for (let i = 0; i < 32; i++) v[i] = bin.charCodeAt(i);
-      void setDatastoreMasterKeyFromBytes(buf).then(() => sendResponse({ ok: true }));
-    } catch (e: unknown) {
-      sendResponse({ error: String(e) });
-    }
     return true;
   }
 
@@ -429,16 +348,6 @@ export function handleFabricRuntimeMessage (
   }
 
   if (m.type === 'FABRIC_NODE_MESSAGE' && typeof m.messageType === 'string' && m.payload && typeof m.payload === 'object') {
-    if (m.messageType === INVENTORY_RESPONSE) {
-      // Peer chunk listings feed the local page/chunk index; never a notification.
-      const payload = m.payload as Record<string, unknown>;
-      void getPageIndex().ingestInventoryResponse({
-        origin: typeof m.nodeAddress === 'string' ? m.nodeAddress : undefined,
-        payload,
-        signerPubkeyHex: typeof payload.signerPubkeyHex === 'string' ? payload.signerPubkeyHex : null
-      }).catch((err: unknown) => swallowNonFatal('page-index-inventory', err));
-      return false;
-    }
     const descriptor = findMessageTypeDescriptor(m.messageType);
     if (descriptor && descriptor.notificationPriority !== 'silent') {
       const node = typeof m.nodeAddress === 'string' ? m.nodeAddress : 'a Fabric node';
@@ -575,6 +484,20 @@ export function handleFabricRuntimeMessage (
   }
 
   /** Popup: an assertion it signed, or a refusal; verified and delivered from here. */
+  if (m.type === FABRIC_RUNTIME_PASSPORT_PEER_ALLOW && fromExtension) {
+    void beginPeerContact(m)
+      .then((out) => sendResponse(out))
+      .catch((e: unknown) => sendResponse({ ok: false, error: String(e instanceof Error ? e.message : e) }));
+    return true;
+  }
+
+  if (m.type === FABRIC_PASSPORT_LOCK && fromExtension) {
+    void dropSignInsOnLock()
+      .then(() => sendResponse({ ok: true }))
+      .catch((e: unknown) => sendResponse({ ok: false, error: String(e instanceof Error ? e.message : e) }));
+    return true;
+  }
+
   if (m.type === FABRIC_RUNTIME_PASSPORT_ANSWER && fromExtension) {
     void answerPassport(m)
       .then((out) => sendResponse(out))

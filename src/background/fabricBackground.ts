@@ -5,11 +5,11 @@ import { privateGet } from '../utils/privateStore';
 import { handleFabricRuntimeMessage } from './fabricBackgroundRuntimeMessages';
 import { forgetParticipant, registerDelegationBackground } from './delegation';
 import { readFabricActivityMs } from '../utils/fabricActivityStorage';
-import { forgetMaster } from '../utils/passportVault';
-import { dropTabPending } from './fabricSiteLoginRuntime';
+import { forgetMaster, PASSPORT_MASTER_SESSION_KEY } from '../utils/passportVault';
+import { dropSignInsOnLock, dropTabPending } from './fabricSiteLoginRuntime';
 import { initIdentityOutband } from './identityOutband';
 import { swallowNonFatal } from '../utils/nonFatal';
-import { setMarketMeshPoster, tickMarketAgent } from '../services/marketRuntime';
+import { startFileStorage, tickFileStorage } from '../features/fileStorage';
 
 declare const __FABRIC_ACTION_DEBUG_URL__: string;
 const FABRIC_ACTION_DEBUG_URL =
@@ -121,7 +121,7 @@ function registerMeshPort (port: chrome.runtime.Port): void {
 }
 
 export function registerFabricBackground (): void {
-  setMarketMeshPoster(postToMesh);
+  startFileStorage(postToMesh);
   const sw = globalThis as unknown as ExtensionServiceWorkerGlobal;
 
   sw.addEventListener('install', () => {
@@ -164,6 +164,7 @@ export function registerFabricBackground (): void {
         const last = await readFabricActivityMs();
         if (last != null && Date.now() - last < minutes * 60_000) return;
         await forgetMaster();
+        await dropSignInsOnLock();
         forgetParticipant();
       })().catch((err: unknown) => swallowNonFatal('passport-autolock', err));
     });
@@ -176,12 +177,22 @@ export function registerFabricBackground (): void {
     if (idle && idle.onStateChanged) {
       idle.onStateChanged.addListener((state) => {
         if (state !== 'locked') return;
-        void forgetMaster().catch((err: unknown) => swallowNonFatal('passport-idle-lock', err));
+        void forgetMaster()
+          .then(() => dropSignInsOnLock())
+          .catch((err: unknown) => swallowNonFatal('passport-idle-lock', err));
         forgetParticipant();
       });
     }
   } catch (err: unknown) {
     swallowNonFatal('passport-idle-lock', err);
+  }
+
+  if (chrome.storage.session && chrome.storage.session.onChanged) {
+    chrome.storage.session.onChanged.addListener((changes) => {
+      const master = changes[PASSPORT_MASTER_SESSION_KEY];
+      if (!master || (typeof master.newValue === 'string' && master.newValue)) return;
+      void dropSignInsOnLock().catch((err: unknown) => swallowNonFatal('passport-lock-sessions', err));
+    });
   }
 
   chrome.tabs.onRemoved.addListener((tabId) => {
@@ -222,7 +233,7 @@ export function registerFabricBackground (): void {
     if (alarm.name !== ALARM_MESH_KEEPALIVE) return;
     postToMesh({ type: 'PING' });
     void syncMeshFromStorage();
-    tickMarketAgent().catch((err: unknown) => swallowNonFatal('market-agent-tick', err));
+    tickFileStorage().catch((err: unknown) => swallowNonFatal('market-agent-tick', err));
   });
 
   void syncMeshFromStorage();

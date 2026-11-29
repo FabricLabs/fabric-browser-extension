@@ -36,6 +36,29 @@ export interface FabricPaymentRequestPayload {
   detail?: string;
 }
 
+const BOLT11_MULTIPLIER: Record<string, number> = {
+  m: 1e-3,
+  u: 1e-6,
+  n: 1e-9,
+  p: 1e-12
+};
+
+/**
+ * Satoshis named in a BOLT11 human-readable part (`lnbc10u1…`), or null when
+ * the invoice names no amount. This is the invoice's own number, not a site's claim.
+ */
+export function bolt11AmountSats (invoice: string | null | undefined): number | null {
+  const hrp = String(invoice || '').trim().toLowerCase().split('1')[0];
+  const match = /^ln[a-z]+(\d+)([munp])?$/.exec(hrp);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value < 0) return null;
+  const btc = value * (match[2] ? BOLT11_MULTIPLIER[match[2]] : 1);
+  const sats = btc * 1e8;
+  if (!Number.isFinite(sats) || sats < 0 || Math.abs(sats - Math.round(sats)) > 1e-4) return null;
+  return Math.round(sats);
+}
+
 export function decodeFabricPaymentRequestHeader (encoded: string | null | undefined): FabricPaymentRequestPayload | null {
   if (!encoded || typeof encoded !== 'string') return null;
   const raw = encoded.trim();

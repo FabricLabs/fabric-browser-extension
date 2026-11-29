@@ -4,8 +4,7 @@ import React, { useState } from 'react';
 import { Button, Message } from 'semantic-ui-react';
 import './settings.css';
 import { PASSPORT_EXTENSION_VERSION } from '../../constants/extensionVersion';
-import { MarketAgentPanel } from '../MarketAgentPanel';
-import { PageIndexPanel } from '../PageIndexPanel';
+import { FileStorageSection, fileStorageMenuItems } from '../../features/fileStorage';
 import AboutSection from './AboutSection';
 import BitcoinNodesSection from './BitcoinNodesSection';
 import FabricNodesSection from './FabricNodesSection';
@@ -13,12 +12,6 @@ import LockSection from './LockSection';
 import type { BitcoinNode, FabricNode } from './nodeCatalog';
 import SecuritySection from './SecuritySection';
 import SettingsMenu, { type SettingsMenuItem, type SettingsSectionId } from './SettingsMenu';
-
-const leadStyle: React.CSSProperties = {
-  margin: '0 0 0.75em',
-  color: 'rgba(0, 0, 0, 0.72)',
-  fontSize: '0.9em'
-};
 
 type Props = {
   autoLockTimer: number;
@@ -80,18 +73,7 @@ function menuItems (props: Props): SettingsMenuItem[] {
       blurb: fabricHubLabel(props.fabricNodes),
       icon: 'sitemap'
     },
-    {
-      id: 'pages',
-      title: 'Pages',
-      blurb: 'Captured on this device',
-      icon: 'file alternate outline'
-    },
-    {
-      id: 'budget',
-      title: 'Budget',
-      blurb: 'Plans for paid blobs',
-      icon: 'bolt'
-    },
+    ...fileStorageMenuItems(),
     {
       id: 'about',
       title: 'About',
@@ -99,30 +81,6 @@ function menuItems (props: Props): SettingsMenuItem[] {
       icon: 'info circle'
     }
   ];
-}
-
-function PagesSection (): React.ReactElement {
-  return (
-    <>
-      <h4 style={{ margin: '0 0 0.75em' }}>Page index</h4>
-      <p style={leadStyle}>
-        Pages this Passport has captured as Fabric blob trees. Peers locate chunks by Tree root and blob hash only; titles and URLs never leave this device.
-      </p>
-      <PageIndexPanel />
-    </>
-  );
-}
-
-function BudgetSection (): React.ReactElement {
-  return (
-    <>
-      <h4 style={{ margin: '0 0 0.75em' }}>Budget agent</h4>
-      <p style={leadStyle}>
-        Set a sats budget and let Passport plan the cheapest / nearest / most reliable provider per blob. Paid blobs wait for a funder; free blobs are requested at once.
-      </p>
-      <MarketAgentPanel />
-    </>
-  );
 }
 
 export default function SettingsView (props: Props): React.ReactElement {
@@ -180,8 +138,7 @@ export default function SettingsView (props: Props): React.ReactElement {
         {section === 'fabric' && (
           <FabricNodesSection nodes={props.fabricNodes} onNodes={props.onFabricNodes} />
         )}
-        {section === 'pages' && <PagesSection />}
-        {section === 'budget' && <BudgetSection />}
+        <FileStorageSection section={section} />
         {section === 'about' && <AboutSection />}
       </>
     );

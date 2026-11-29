@@ -52,24 +52,47 @@ async function aesKey (): Promise<CryptoKey | null> {
   return importAes(raw, ['encrypt', 'decrypt']);
 }
 
+async function seal (key: CryptoKey, plain: ArrayBuffer): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
+  const next = new Uint8Array(iv.length + ct.byteLength);
+  next.set(iv, 0);
+  next.set(new Uint8Array(ct), iv.length);
+  return bytesToB64(next.buffer);
+}
+
+async function openSealed (key: CryptoKey, b64: string): Promise<ArrayBuffer | null> {
+  const packed = new Uint8Array(b64ToBytes(b64));
+  if (packed.length < 13) return null;
+  try {
+    return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: packed.subarray(0, 12) }, key, packed.subarray(12));
+  } catch (err: unknown) {
+    swallowNonFatal('datastore-open', err);
+    return null;
+  }
+}
+
+/**
+ * Re-encrypt every row under the new key, then write them in one set.
+ * A row that already opens under the new key is left as it is, so a retry
+ * can finish. If any row opens under neither key, nothing is written.
+ */
 async function rewrapAll (oldRaw: ArrayBuffer, newRaw: ArrayBuffer): Promise<void> {
   const oldKey = await importAes(oldRaw, ['decrypt']);
-  const newKey = await importAes(newRaw, ['encrypt']);
+  const newKey = await importAes(newRaw, ['encrypt', 'decrypt']);
   const all = await chrome.storage.local.get(null);
+  const next: Record<string, string> = {};
   for (const storageKey of Object.keys(all || {})) {
     if (!storageKey.startsWith(DS_PREFIX)) continue;
     const b64 = all[storageKey];
     if (typeof b64 !== 'string' || !b64) continue;
-    const packed = new Uint8Array(b64ToBytes(b64));
-    if (packed.length < 13) continue;
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: packed.subarray(0, 12) }, oldKey, packed.subarray(12));
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, newKey, plain);
-    const next = new Uint8Array(iv.length + ct.byteLength);
-    next.set(iv, 0);
-    next.set(new Uint8Array(ct), iv.length);
-    await chrome.storage.local.set({ [storageKey]: bytesToB64(next.buffer) });
+    const already = await openSealed(newKey, b64);
+    if (already) continue;
+    const plain = await openSealed(oldKey, b64);
+    if (!plain) throw new Error('datastore row could not be re-encrypted');
+    next[storageKey] = await seal(newKey, plain);
   }
+  if (Object.keys(next).length) await chrome.storage.local.set(next);
 }
 
 /**

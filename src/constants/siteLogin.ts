@@ -30,6 +30,12 @@ export const FABRIC_RUNTIME_PASSPORT_CHALLENGE = 'FABRIC_RUNTIME_PASSPORT_CHALLE
 export const FABRIC_RUNTIME_PASSPORT_LIST = 'FABRIC_RUNTIME_PASSPORT_LIST';
 export const FABRIC_RUNTIME_PASSPORT_ANSWER = 'FABRIC_RUNTIME_PASSPORT_ANSWER';
 
+/** Popup → background: the user allowed Passport to contact the named hosts. */
+export const FABRIC_RUNTIME_PASSPORT_PEER_ALLOW = 'FABRIC_RUNTIME_PASSPORT_PEER_ALLOW';
+
+/** Popup or lock → background: drop peer sessions and waiting sign-ins. */
+export const FABRIC_PASSPORT_LOCK = 'FABRIC_PASSPORT_LOCK';
+
 /** Runtime message: popup → background, ask a linked signer to answer a pending sign-in. */
 export const FABRIC_RUNTIME_DELEGATE_SIGN_IN = 'FABRIC_RUNTIME_DELEGATE_SIGN_IN';
 

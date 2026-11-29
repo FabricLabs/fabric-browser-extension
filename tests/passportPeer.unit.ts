@@ -110,6 +110,19 @@ describe('Passport peer sessions', function () {
   });
 
   describe('sessions', function () {
+    it('refuses a call and a signed request while Passport is locked', async function () {
+      const g = globalThis as any;
+      const before = g.chrome;
+      g.chrome = { storage: { session: { async get () { return {}; } } } };
+      try {
+        const { callPeerSession, authorizePeerRequest } = require('../src/background/passportPeerSessions');
+        assert.deepStrictEqual(await callPeerSession({ sessionId: 'ab'.repeat(32), method: 'ListPeers' }, PAGE), { ok: false, error: 'locked' });
+        assert.deepStrictEqual(await authorizePeerRequest({ sessionId: 'ab'.repeat(32), url: 'http://127.0.0.1:8080/x' }, PAGE), { ok: false, error: 'locked' });
+      } finally {
+        g.chrome = before;
+      }
+    });
+
     it('answer only the origin that opened them, until they expire', function () {
       assert.deepStrictEqual(sessionAnswersOrigin(record(), PAGE, NOW), { ok: true });
       assert.deepStrictEqual(sessionAnswersOrigin(record(), 'https://evil.example', NOW), { ok: false, error: 'not_your_session' });
