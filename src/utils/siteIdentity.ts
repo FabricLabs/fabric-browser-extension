@@ -145,7 +145,7 @@ export function describeSite (origin: string, known: readonly string[] = [], sig
 
 /** Child index of the identity Passport shows `origin` (never 0, the main identity). */
 export function pairwiseIndex (origin: string): number {
-  const digest = bcrypto.sha256(Buffer.from(`${PAIRWISE_LABEL}\n${String(origin)}`, 'utf8'));
+  const digest = Buffer.from(bcrypto.sha256(Buffer.from(`${PAIRWISE_LABEL}\n${String(origin)}`, 'utf8')));
   const index = digest.readUInt32BE(0) & 0x7fffffff;
   return index === 0 ? 1 : index;
 }

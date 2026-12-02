@@ -64,7 +64,8 @@ import {
 } from './delegation';
 import { findMessageTypeDescriptor, summarizeNotifiablePayload, type NotificationPriority } from '../fabric/messageTypes';
 import { handleFileStorageMessage } from '../features/fileStorage';
-import { fabricDsGet, fabricDsSet, fabricDsRemove, fabricDsListPrefix } from './encryptedDatastore';
+import { fabricDsGet, fabricDsSet, fabricDsRemove, fabricDsListPrefix, fabricDsKeys } from './encryptedDatastore';
+import { MESH_ROW_PREFIX, createMeshNotifyLimiter, receiveMeshFrame } from './meshNotifications';
 import {
   getFabricTrafficSnapshot,
   mergeTrustedNodeOrigin,
@@ -85,6 +86,8 @@ import {
 import { originOfSender } from '../utils/fabricSiteMessage';
 
 const NOTIFY_ID_MESH = 'fabric-mesh-line';
+/** One limiter for the worker's lifetime (resets when the worker restarts). */
+const meshNotifyLimiter = createMeshNotifyLimiter();
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
@@ -238,6 +241,7 @@ export function handleFabricRuntimeMessage (
             payload?: Record<string, unknown>;
             nodeAddress?: string;
             receivedAt?: number;
+            author?: string | null;
           };
           const messageType = v.messageType || 'unknown';
           const descriptor = findMessageTypeDescriptor(messageType);
@@ -250,7 +254,10 @@ export function handleFabricRuntimeMessage (
             summary: summarizeNotifiablePayload(messageType, v.payload || {}, v.nodeAddress),
             nodeAddress: v.nodeAddress || null,
             payload: v.payload || null,
-            receivedAt: v.receivedAt || null
+            receivedAt: v.receivedAt || null,
+            // Mesh rows: the verified signer or null. Linked-signer rows are verified on their own path.
+            fromMesh: r.key.startsWith(MESH_ROW_PREFIX),
+            author: typeof v.author === 'string' ? v.author : null
           };
         })
       }))
@@ -347,32 +354,21 @@ export function handleFabricRuntimeMessage (
     return false;
   }
 
-  if (m.type === 'FABRIC_NODE_MESSAGE' && typeof m.messageType === 'string' && m.payload && typeof m.payload === 'object') {
+  /** Offscreen mesh: a notifiable frame. Policy (text, limits, storage) in `meshNotifications.ts`. */
+  if (m.type === 'FABRIC_NODE_MESSAGE' && fromExtension && typeof m.messageType === 'string' && m.payload && typeof m.payload === 'object') {
     const descriptor = findMessageTypeDescriptor(m.messageType);
-    if (descriptor && descriptor.notificationPriority !== 'silent') {
-      const node = typeof m.nodeAddress === 'string' ? m.nodeAddress : 'a Fabric node';
-      const payload = m.payload as Record<string, unknown>;
-      const body = summarizeNotifiablePayload(m.messageType, payload, node);
-      const chromePriority: Record<NotificationPriority, number> = { high: 2, normal: 1, low: 0, silent: 0 };
-      const idSuffix = typeof payload.inviteId === 'string' ? payload.inviteId.slice(0, 16)
-        : typeof payload.proposalId === 'string' ? payload.proposalId.slice(0, 16)
-        : typeof payload.id === 'string' ? payload.id.slice(0, 16)
-        : String(Date.now());
-      chrome.notifications.create(`fabric-${m.messageType}-${idSuffix}`, {
-        type: 'basic',
-        iconUrl: 'icons/icon128.png',
-        title: descriptor.label,
-        message: body,
-        priority: chromePriority[descriptor.notificationPriority] ?? 1
-      });
-      void fabricDsSet(`notification:${m.messageType}:${idSuffix}`, {
-        nodeAddress: m.nodeAddress,
-        messageType: m.messageType,
-        payload,
-        receivedAt: Date.now(),
-        arc: descriptor.arc === true
-      });
-    }
+    void receiveMeshFrame({
+      nodeAddress: m.nodeAddress,
+      messageType: m.messageType,
+      payload: m.payload as Record<string, unknown>,
+      author: m.author
+    }, descriptor, {
+      store: { set: fabricDsSet, get: fabricDsGet, remove: fabricDsRemove, keys: fabricDsKeys },
+      limiter: meshNotifyLimiter,
+      notify: (id, title, message, priority) => {
+        chrome.notifications.create(`fabric-${id}`, { type: 'basic', iconUrl: 'icons/icon128.png', title, message, priority });
+      }
+    }).catch((err: unknown) => swallowNonFatal('mesh-frame', err));
     return false;
   }
 

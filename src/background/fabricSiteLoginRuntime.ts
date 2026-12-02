@@ -357,7 +357,7 @@ export async function queuePeerConnect (
   if (!isSignableSiteOrigin(origin)) return { ok: false, error: 'origin_not_signable' };
   const requestId = typeof m.requestId === 'string' && /^[0-9a-f]{32}$/.test(m.requestId) ? m.requestId : '';
   if (!requestId) return { ok: false, error: 'invalid_request' };
-  const asked = readPeerConnectRequest(m);
+  const asked = readPeerConnectRequest(m, origin);
   if (!asked.ok) return asked;
   if (!(await frameAncestorsOk(sender))) return { ok: false, error: 'cross_origin_frame' };
   const frameId = typeof sender.frameId === 'number' ? sender.frameId : 0;

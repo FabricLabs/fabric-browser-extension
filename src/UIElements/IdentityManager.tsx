@@ -28,7 +28,18 @@ import { BIP32Factory } from 'bip32';
 import * as ecc from 'tiny-secp256k1';
 import * as bitcoin from 'bitcoinjs-lib';
 import { FABRIC_STATE_STORAGE_KEY } from '../constants/fabricExtension';
+import { shortAuthor } from '../background/meshNotifications';
 import { privateGet, privateRemove, privateSet } from '../utils/privateStore';
+import {
+  SETTINGS_SECRETS_KEY,
+  mergeSecrets,
+  openSecrets,
+  planSettingsWrite,
+  sealSecrets,
+  settingsSecretsKey,
+  splitSecrets,
+  type SecretsPhase
+} from '../utils/settingsSecrets';
 import { swallowNonFatal } from '../utils/nonFatal';
 import SiteLoginPrompt from './SiteLoginPrompt';
 import DelegationRequestPrompt from './DelegationRequestPrompt';
@@ -483,6 +494,10 @@ const IdentityManager = () => {
   const [isVerifying, setIsVerifying] = useState(false);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
   const [storageHydrated, setStorageHydrated] = useState(false);
+  /** Settings secrets (RPC credentials, xpub token): sealed under the master; see `settingsSecrets.ts`. */
+  const [secretsPhase, setSecretsPhase] = useState<SecretsPhase>('locked');
+  /** True once this popup has sealed the in-memory secrets into the record. */
+  const secretsSealedRef = useRef(false);
   const [nodeSigninBusy, setNodeSigninBusy] = useState(false);
   const [nodeSigninResult, setNodeSigninResult] = useState<{ ok: boolean; fabricPeerId?: string; clock?: number; nodeAddress?: string; error?: string } | null>(null);
   const [arcNotifications, setArcNotifications] = useState<Array<{
@@ -494,6 +509,8 @@ const IdentityManager = () => {
     receivedAt: number | null;
     payload?: Record<string, unknown> | null;
     nodeAddress?: string | null;
+    fromMesh?: boolean;
+    author?: string | null;
   }>>([]);
   const [arcNotificationsBusy, setArcNotificationsBusy] = useState(false);
   const [federationsPending, setFederationsPending] = useState(0);
@@ -721,15 +738,52 @@ const IdentityManager = () => {
     initializeStorage();
   }, []);
 
+  /** Unlock opens the sealed settings secrets into memory; lock drops them from memory. */
+  useEffect(() => {
+    if (!storageHydrated) return undefined;
+    if (!masterXprv) {
+      if (secretsSealedRef.current) {
+        // They are in the sealed record; keep no plain copy while locked.
+        setSettings((prev) => splitSecrets(prev).settings);
+        secretsSealedRef.current = false;
+      }
+      setSecretsPhase('locked');
+      return undefined;
+    }
+    let cancelled = false;
+    setSecretsPhase('opening');
+    void (async () => {
+      let opened = null;
+      try {
+        opened = await openSecrets(await settingsSecretsKey(masterXprv), await privateGet(SETTINGS_SECRETS_KEY));
+      } catch (err: unknown) {
+        swallowNonFatal('settings-secrets-open', err);
+      }
+      if (cancelled) return;
+      setSettings((prev) => mergeSecrets(prev, opened));
+      setSecretsPhase('open');
+    })();
+    return () => { cancelled = true; };
+  }, [masterXprv, storageHydrated]);
+
   useEffect(() => {
     const saveState = async () => {
       if (!storageHydrated) return;
       try {
+        const phase: SecretsPhase = masterXprv ? secretsPhase : 'locked';
+        const plan = planSettingsWrite(settings, phase, secretsSealedRef.current);
+        // The secrets record first: a stop between the two writes never loses them.
+        if (plan.secrets === null) {
+          await privateRemove(SETTINGS_SECRETS_KEY);
+        } else if (plan.secrets !== 'keep' && masterXprv) {
+          await privateSet(SETTINGS_SECRETS_KEY, await sealSecrets(await settingsSecretsKey(masterXprv), plan.secrets));
+        }
+        if (phase === 'open') secretsSealedRef.current = true;
         const state: StorageState = {
           v: 2,
           vault,
           identities: publicIdentities(vault),
-          settings
+          settings: plan.settings
         };
 
         await privateSet(STORAGE_KEY, state);
@@ -738,7 +792,7 @@ const IdentityManager = () => {
       }
     };
     saveState();
-  }, [vault, settings, storageHydrated]);
+  }, [vault, settings, storageHydrated, secretsPhase, masterXprv]);
 
   useEffect(() => {
     const loadDebugInfo = async () => {
@@ -899,6 +953,8 @@ const IdentityManager = () => {
       };
 
       await privateSet(STORAGE_KEY, state);
+      await privateRemove(SETTINGS_SECRETS_KEY);
+      secretsSealedRef.current = false;
 
       setState('initial');
       clearImportFields();
@@ -2491,6 +2547,13 @@ const IdentityManager = () => {
                     <List.Description style={{ color: 'rgba(255,255,255,0.55)', fontSize: '0.78em', wordBreak: 'break-word' }}>
                       {row.summary}
                     </List.Description>
+                    {row.fromMesh ? (
+                      <List.Description style={{ color: 'rgba(255,255,255,0.45)', fontSize: '0.72em', marginTop: '0.2em' }}>
+                        {shortAuthor(row.author)
+                          ? <span title={String(row.author)}>Signed by <code>{shortAuthor(row.author)}</code></span>
+                          : 'Not signed: anyone on this Hub could have sent it.'}
+                      </List.Description>
+                    ) : null}
                   </List.Content>
                 </List.Item>
               ))}
@@ -3328,6 +3391,8 @@ const IdentityManager = () => {
           receivedAt: number | null;
           payload?: Record<string, unknown> | null;
           nodeAddress?: string | null;
+          fromMesh?: boolean;
+          author?: string | null;
         }>;
       }>((resolve) => {
         chrome.runtime.sendMessage({ type: 'FABRIC_LIST_ARC_NOTIFICATIONS', limit: 20 }, (r) => {

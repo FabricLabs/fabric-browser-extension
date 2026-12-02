@@ -1,8 +1,6 @@
 'use strict';
 
 import assert from 'assert';
-import fs from 'fs';
-import path from 'path';
 import {
   checkedView,
   createVault,
@@ -34,9 +32,7 @@ const core = require('../src/utils/loadFabricPassport');
 const LOCK = 'correct horse battery';
 
 function sealedBlob (): { sealJson: (value: unknown, password: string, opts: Record<string, unknown>) => Record<string, unknown> } {
-  const roots = [process.env.FABRIC_CORE, path.resolve(__dirname, '../node_modules/@fabric/core')].filter(Boolean) as string[];
-  const root = roots.find((r) => fs.existsSync(path.join(r, 'functions', 'sealedBlob.js'))) as string;
-  return require(path.join(path.resolve(root), 'functions', 'sealedBlob.js'));
+  return core.Key.seal;
 }
 
 describe('passportVault', function () {

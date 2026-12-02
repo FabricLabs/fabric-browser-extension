@@ -35,7 +35,7 @@ function fabricCoreRoots () {
 /** Core tree for Passport sign-in and accounts (same order as `src/utils/loadFabricPassport.js`). */
 function resolveFabricPassportCoreRoot () {
   for (const root of fabricCoreRoots()) {
-    const file = path.join(root, 'functions', 'passport.js');
+    const file = path.join(root, 'types', 'passport.js');
     const keyFile = path.join(root, 'types', 'key.js');
     if (fs.existsSync(file) && fs.existsSync(keyFile) &&
         fs.readFileSync(file, 'utf8').includes('createPeerChallenge') &&
@@ -44,7 +44,7 @@ function resolveFabricPassportCoreRoot () {
       return root;
     }
   }
-  throw new Error('Passport needs @fabric/core with functions/passport.js (peer sessions) and Key.Accounts (set FABRIC_CORE to a core checkout)');
+  throw new Error('Passport needs @fabric/core with types/passport.js (peer sessions) and Key.Accounts (set FABRIC_CORE to a core checkout)');
 }
 /** Core tree for named federations (same order as `src/utils/loadFabricFederation.js`). */
 function resolveFabricFederationCoreRoot () {
@@ -75,6 +75,7 @@ const ProgressBar = require('progress-bar-webpack-plugin');
 const TerserPlugin = require('terser-webpack-plugin');
 
 module.exports = (env, argv) => {
+  const passportCore = resolveFabricPassportCoreRoot();
   const isProduction = (env && env.NODE_ENV === 'production') || process.env.NODE_ENV === 'production' || (argv && argv.mode === 'production');
   // File Storage (page capture, page index, budget agent) stays out of the release build.
   const fileStorageOn = process.env.PASSPORT_FILE_STORAGE === '1';
@@ -144,11 +145,21 @@ module.exports = (env, argv) => {
         fs: false,
         // Core `Service` lazy-requires `Peer` (TCP); never reached in the extension.
         net: false,
+        dns: false,
         // Program isolation uses worker_threads only on Node. The extension loads
         // Program through federation contracts; a page awaits a Worker, and this
         // CSP does not allow a blob worker until a same-origin workerUrl is passed.
         child_process: false,
         worker_threads: false,
+        // Linked core pulls Wallet → Service → CLI. These stay out of the extension.
+        assert: require.resolve('assert/'),
+        http: require.resolve('stream-http'),
+        https: require.resolve('https-browserify'),
+        module: false,
+        readline: false,
+        tls: false,
+        url: require.resolve('url/'),
+        zlib: require.resolve('browserify-zlib'),
         // `Key` reads `~/.fabric/wallet.json` through `os.homedir` on Node only.
         os: require.resolve('os-browserify/browser'),
         path: require.resolve('path-browserify'),
@@ -161,13 +172,16 @@ module.exports = (env, argv) => {
       },
       alias: {
         'process/browser': require.resolve('process/browser'),
+        // blessed's terminal widget; Passport never opens one.
+        'term.js': path.resolve(__dirname, 'shims/empty.js'),
+        'pty.js': path.resolve(__dirname, 'shims/empty.js'),
         // Every `require('buffer')` (and the provided global) gets the base64url-capable polyfill.
         buffer$: path.resolve(__dirname, 'shims/buffer.browser.js'),
         // Package exports only expose ./constants for `require`; map explicitly for webpack/browser.
         '@fabric/core/constants': path.resolve(__dirname, 'node_modules/@fabric/core/constants.js'),
         '@fabric/core/types/message': path.resolve(__dirname, 'node_modules/@fabric/core/types/message.js'),
         '@fabric/http/assets': path.resolve(__dirname, 'node_modules/@fabric/http/assets'),
-        'fabric-passport-core': resolveFabricPassportCoreRoot(),
+        'fabric-passport-core': passportCore,
         [path.resolve(__dirname, 'src/utils/loadFabricPassport.js')]: path.resolve(__dirname, 'src/utils/fabricPassportCore.browser.js'),
         'fabric-federation-core': resolveFabricFederationCoreRoot(),
         [path.resolve(__dirname, 'src/utils/loadFabricFederation.js')]: path.resolve(__dirname, 'src/utils/fabricFederationCore.browser.js'),
@@ -273,6 +287,17 @@ module.exports = (env, argv) => {
       new webpack.NormalModuleReplacementPlugin(
         /[\\/](@fabric[\\/]core|fabric-clean)[\\/]functions[\\/]fabricNativeAccel\.js$/,
         path.resolve(__dirname, 'shims/fabricNativeAccel.browser.js')
+      ),
+      // Node-only core modules (audit M4). `DocumentBook` → `types/cli` brings in blessed,
+      // the TCP `Peer`, and the bitcoind / Lightning / ZMQ services; `FabricShell` (in
+      // `types/service`) constructs a `Peer`. Passport never runs either.
+      new webpack.NormalModuleReplacementPlugin(
+        /[\\/](@fabric[\\/]core|fabric-clean)[\\/]types[\\/]cli\.js$/,
+        path.resolve(__dirname, 'shims/fabricCli.browser.js')
+      ),
+      new webpack.NormalModuleReplacementPlugin(
+        /[\\/](@fabric[\\/]core|fabric-clean)[\\/]types[\\/]peer\.js$/,
+        path.resolve(__dirname, 'shims/fabricPeer.browser.js')
       ),
       !fileStorageOn && new webpack.NormalModuleReplacementPlugin(
         /[\\/]src[\\/]features[\\/]fileStorage\.ts$/,

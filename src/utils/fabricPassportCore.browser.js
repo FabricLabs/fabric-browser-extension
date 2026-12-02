@@ -6,7 +6,7 @@ const Key = require('fabric-passport-core/types/key');
 const Message = require('fabric-passport-core/types/message');
 
 module.exports = {
-  passport: require('fabric-passport-core/functions/passport'),
+  passport: require('fabric-passport-core/types/passport'),
   accountKeys: Key.Accounts,
   identitySchnorr: require('fabric-passport-core/functions/fabricIdentitySchnorr'),
   Key,

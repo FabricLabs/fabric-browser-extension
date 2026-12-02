@@ -5,6 +5,7 @@ import { Button, Form, Input, List, Loader, Message, Modal, Popup, Table } from 
 import { BITCOIN_HOST_PRESETS, type BitcoinNode } from './nodeCatalog';
 import { passportNodeListId } from './nodeListId';
 import { truncateMiddle } from './truncateMiddle';
+import { maskAuth } from '../../utils/settingsSecrets';
 
 interface BitcoinNodeTestResult {
   chain: string;
@@ -105,8 +106,8 @@ export default function BitcoinNodesSection (props: Props): React.ReactElement {
                   </List.Header>
                   <List.Description style={{ fontFamily: 'monospace', fontSize: '0.8em' }}>
                     <Popup
-                      content={node.connectionString}
-                      trigger={<span style={{ cursor: 'pointer' }}>{truncateMiddle(node.connectionString, 20, 10)}</span>}
+                      content={maskAuth(node.connectionString)}
+                      trigger={<span style={{ cursor: 'pointer' }}>{truncateMiddle(maskAuth(node.connectionString), 20, 10)}</span>}
                       position="top left"
                       style={{ maxWidth: '500px', wordBreak: 'break-all' }}
                     />

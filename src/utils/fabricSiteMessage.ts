@@ -171,10 +171,42 @@ export function cleanPeerEndpoints (value: unknown): string[] {
   return out.slice(0, MAX_PEER_ENDPOINTS);
 }
 
-/** Read a page's `PASSPORT_PEER_CONNECT`. The page's origin comes from the browser, not from here. */
-export function readPeerConnectRequest (m: Record<string, unknown>): Result<{ connect: PeerConnectRequest }> {
-  const endpoints = cleanPeerEndpoints(m.endpoints);
-  if (!endpoints.length) return { ok: false, error: 'no_endpoints' };
+/**
+ * True when `hostname` names this computer: `localhost` and `*.localhost`,
+ * `127.0.0.0/8`, `0.0.0.0`, `::`, `::1`, and IPv4-mapped loopback. The URL
+ * parser has already folded `127.1` / `0x7f.1` style IPv4 into dotted quads.
+ */
+export function isThisComputerHost (hostname: string): boolean {
+  const host = String(hostname || '').replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(host) || host === '0.0.0.0') return true;
+  if (host === '::' || host === '::1') return true;
+  // IPv4-mapped (`::ffff:7f00:1`) and the unspecified IPv4 address mapped (`::ffff:0:0`).
+  return /^::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)$/.test(host);
+}
+
+/** True when `origin` is a page served from this computer. */
+export function isThisComputerOrigin (origin: string | null | undefined): boolean {
+  try {
+    return !!origin && isThisComputerHost(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Read a page's `PASSPORT_PEER_CONNECT`. `origin` is the page's origin as the
+ * browser reported it, never one the page names. A page that is not itself on
+ * this computer may not name a peer on this computer (the user's Hub or other
+ * local apps): a session there would let a website act as the user on them.
+ */
+export function readPeerConnectRequest (m: Record<string, unknown>, origin: string | null): Result<{ connect: PeerConnectRequest }> {
+  const named = cleanPeerEndpoints(m.endpoints);
+  if (!named.length) return { ok: false, error: 'no_endpoints' };
+  const local = isThisComputerOrigin(origin);
+  const endpoints = local ? named : named.filter((e) => !isThisComputerHost(new URL(e).hostname));
+  if (!endpoints.length) return { ok: false, error: 'local_peer_from_remote_page' };
   let peer: string | null = null;
   if (m.peer != null && m.peer !== '') {
     const text = String(m.peer).toLowerCase();

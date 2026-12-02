@@ -192,3 +192,10 @@ export async function fabricDsListPrefix<T = unknown> (
   });
   return out.slice(0, Math.max(1, Math.min(200, limit)));
 }
+
+/** Logical keys under `prefix`, without decrypting anything. */
+export async function fabricDsKeys (prefix: string): Promise<string[]> {
+  const all = await chrome.storage.local.get(null);
+  const needle = `${DS_PREFIX}${prefix}`;
+  return Object.keys(all || {}).filter((k) => k.startsWith(needle)).map((k) => k.slice(DS_PREFIX.length));
+}

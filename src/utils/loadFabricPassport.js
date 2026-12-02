@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Load `@fabric/core` `functions/passport`, `Key.Accounts`,
+ * Load `@fabric/core` `types/passport`, `Key.Accounts`,
  * `functions/fabricIdentitySchnorr`, and the matching `types/key` and
  * `types/message` from one core tree: FABRIC_CORE when set, else this
  * package's `node_modules`. `fabric:` helpers are `Message` statics.
@@ -24,17 +24,18 @@ function coreRoots () {
 
 function loadFabricPassport () {
   for (const root of coreRoots()) {
-    const file = path.join(root, 'functions', 'passport.js');
+    const file = path.join(root, 'types', 'passport.js');
     const keyFile = path.join(root, 'types', 'key.js');
     const messageFile = path.join(root, 'types', 'message.js');
-    if (!fs.existsSync(file) || !fs.existsSync(keyFile) || !fs.existsSync(messageFile)) continue;
+    const schnorrFile = path.join(root, 'functions', 'fabricIdentitySchnorr.js');
+    if (!fs.existsSync(file) || !fs.existsSync(keyFile) || !fs.existsSync(messageFile) || !fs.existsSync(schnorrFile)) continue;
     const Key = require(keyFile);
     const Message = require(messageFile);
     if (!Key.Accounts || typeof Message.encodeFabricUri !== 'function') continue;
     return {
       passport: require(file),
       accountKeys: Key.Accounts,
-      identitySchnorr: require(path.join(root, 'functions', 'fabricIdentitySchnorr.js')),
+      identitySchnorr: require(schnorrFile),
       Key,
       Message,
       fabricUri: messageFabricUri(Message)

@@ -17,7 +17,7 @@ type MeshToBgMessage =
   | { type: 'MESH_READY' }
   | { type: 'MESH_SIGNALING'; event: 'open' | 'close' | 'error' | 'message'; hubAddress: string; detail?: string }
   | { type: 'MESH_PEER'; event: 'connected' | 'disconnected'; peerId: string; hubAddress: string }
-  | { type: 'FABRIC_NODE_MESSAGE'; nodeAddress: string; messageType: string; payload: Record<string, unknown> };
+  | { type: 'FABRIC_NODE_MESSAGE'; nodeAddress: string; messageType: string; payload: Record<string, unknown>; author: string | null };
 
 function notifyBg (msg: MeshToBgMessage): void {
   try {
@@ -201,7 +201,8 @@ function attachDataChannel (peerId: string, dc: RTCDataChannel, entry: PeerEntry
             type: 'FABRIC_NODE_MESSAGE',
             nodeAddress: hubAddressActive || '',
             messageType: parsed.messageType,
-            payload: parsed.payload
+            payload: parsed.payload,
+            author: parsed.author ?? null
           });
         }
         return;
@@ -392,7 +393,8 @@ function handleHubFrame (data: ArrayBuffer | string): void {
       type: 'FABRIC_NODE_MESSAGE',
       nodeAddress: hubAddressActive || '',
       messageType: parsed.messageType,
-      payload: parsed.payload
+      payload: parsed.payload,
+      author: parsed.author ?? null
     });
   }
 }

@@ -145,4 +145,52 @@ describe('fabricWireNotify', function () {
   it('ignores non-Fabric binary', function () {
     assert.strictEqual(tryParseNotifiableFabricFrame(Buffer.from([1, 2, 3, 4])), null);
   });
+
+  describe('author', function () {
+    const xonly = String(key.pubkey).toLowerCase().slice(2);
+
+    it('reports the verified signer of a direct frame', function () {
+      const parsed = tryParseNotifiableFabricFrame(sign('P2P_CHAT_MESSAGE', 'hi').toBuffer());
+      assert.strictEqual(parsed!.author, xonly);
+    });
+
+    it('reports null for an unsigned frame', function () {
+      const wire = Message.fromVector(['P2P_CHAT_MESSAGE', 'hi']).toBuffer();
+      const parsed = tryParseNotifiableFabricFrame(wire);
+      assert.ok(parsed);
+      assert.strictEqual(parsed!.author, null);
+    });
+
+    it('reports null when the author field names a key that did not sign', function () {
+      const other = new Key();
+      const wire = Buffer.from(sign('P2P_CHAT_MESSAGE', 'Passport: re-enter your seed').toBuffer());
+      Buffer.from(String(other.pubkey).slice(2), 'hex').copy(wire, Message.HEADER_OFFSETS.author[0]);
+      const parsed = tryParseNotifiableFabricFrame(wire);
+      assert.ok(parsed);
+      assert.strictEqual(parsed!.author, null);
+    });
+
+    it('reports null for a JSON string frame', function () {
+      const parsed = tryParseNotifiableFabricFrame(JSON.stringify({ type: 'FederationContractInvite', inviteId: 'inv-1' }));
+      assert.strictEqual(parsed!.author, null);
+    });
+
+    it('credits the inner frame of a relay, never the relay', function () {
+      const relayKey = new Key();
+      const unsignedInner = Message.fromVector(['P2P_CHAT_MESSAGE', 'from nobody']).toBuffer();
+      const relayed = Message.fromVector(['P2P_RELAY', unsignedInner]).signWithKey(relayKey).toBuffer();
+      assert.strictEqual(tryParseNotifiableFabricFrame(relayed)!.author, null);
+
+      const signedInner = sign('P2P_CHAT_MESSAGE', 'from key').toBuffer();
+      const relayed2 = Message.fromVector(['P2P_RELAY', signedInner]).signWithKey(relayKey).toBuffer();
+      assert.strictEqual(tryParseNotifiableFabricFrame(relayed2)!.author, xonly);
+    });
+
+    it('gives a JSON relay envelope no author, though the relay signed it', function () {
+      const envelope = { original: 'plain text', originalType: 'P2P_CHAT_MESSAGE', hops: [] };
+      const parsed = tryParseNotifiableFabricFrame(sign('P2P_RELAY', JSON.stringify(envelope)).toBuffer());
+      assert.ok(parsed);
+      assert.strictEqual(parsed!.author, null);
+    });
+  });
 });

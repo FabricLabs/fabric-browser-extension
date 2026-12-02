@@ -5,6 +5,7 @@ import {
   cleanPeerEndpoints,
   identityScope,
   readPeerConnectRequest,
+  isThisComputerHost,
   signPassportAssertion,
   siteIdentityKey,
   verifyPageAssertion
@@ -73,15 +74,15 @@ describe('Passport peer sessions', function () {
   describe('page requests', function () {
     it('keeps ws/wss endpoints only, a compressed peer key, and known disclosures', function () {
       assert.deepStrictEqual(cleanPeerEndpoints(['wss://hub.example/', 'https://hub.example', 'ws://u:p@x.example', 'javascript:1', 'ftp://x.example', 'wss://hub.example/']), ['wss://hub.example/', 'https://hub.example/']);
-      const read = readPeerConnectRequest({ endpoints: ['ws://127.0.0.1:8080'], peer: ('02' + 'aa'.repeat(32)).toUpperCase(), request: ['wallet', 'everything'], purpose: 'Hi‮' });
+      const read = readPeerConnectRequest({ endpoints: ['ws://127.0.0.1:8080'], peer: ('02' + 'aa'.repeat(32)).toUpperCase(), request: ['wallet', 'everything'], purpose: 'Hi‮' }, 'http://127.0.0.1:8080');
       assert.strictEqual(read.ok, true);
       if (!read.ok) return;
       assert.deepStrictEqual(read.connect.endpoints, ['ws://127.0.0.1:8080/']);
       assert.strictEqual(read.connect.peer, '02' + 'aa'.repeat(32));
       assert.deepStrictEqual(read.connect.request, ['wallet']);
       assert.strictEqual(read.connect.purpose, 'Hi');
-      assert.deepStrictEqual(readPeerConnectRequest({ endpoints: [] }), { ok: false, error: 'no_endpoints' });
-      assert.deepStrictEqual(readPeerConnectRequest({ endpoints: ['wss://x.example'], peer: 'nope' }), { ok: false, error: 'invalid_peer' });
+      assert.deepStrictEqual(readPeerConnectRequest({ endpoints: [] }, PAGE), { ok: false, error: 'no_endpoints' });
+      assert.deepStrictEqual(readPeerConnectRequest({ endpoints: ['wss://x.example'], peer: 'nope' }, PAGE), { ok: false, error: 'invalid_peer' });
     });
 
     it('takes plaintext endpoints only on loopback', function () {
@@ -89,7 +90,42 @@ describe('Passport peer sessions', function () {
         cleanPeerEndpoints(['ws://hub.example', 'http://192.168.1.1:8080', 'ws://127.0.0.1.evil.example', 'ws://localhost:7777', 'http://[::1]:8080', 'http://127.0.0.2:9000']),
         ['ws://localhost:7777/', 'http://[::1]:8080/', 'http://127.0.0.2:9000/']
       );
-      assert.deepStrictEqual(readPeerConnectRequest({ endpoints: ['ws://hub.example'] }), { ok: false, error: 'no_endpoints' });
+      assert.deepStrictEqual(readPeerConnectRequest({ endpoints: ['ws://hub.example'] }, PAGE), { ok: false, error: 'no_endpoints' });
+    });
+
+    it('refuses peers on this computer when the page is not on it', function () {
+      const local = ['ws://127.0.0.1:8080', 'http://localhost:3041', 'wss://localhost:8443', 'https://127.0.0.1', 'ws://[::1]:7777', 'http://127.0.0.2:9000'];
+      for (const endpoint of local) {
+        assert.deepStrictEqual(
+          readPeerConnectRequest({ endpoints: [endpoint] }, 'https://evil.example'),
+          { ok: false, error: 'local_peer_from_remote_page' },
+          endpoint
+        );
+      }
+      // Origin unknown fails closed.
+      assert.deepStrictEqual(readPeerConnectRequest({ endpoints: ['ws://127.0.0.1:8080'] }, null), { ok: false, error: 'local_peer_from_remote_page' });
+      // A mixed list keeps only the remote endpoints.
+      const mixed = readPeerConnectRequest({ endpoints: ['ws://127.0.0.1:8080', 'wss://hub.example/'] }, 'https://evil.example');
+      assert.strictEqual(mixed.ok, true);
+      if (mixed.ok) assert.deepStrictEqual(mixed.connect.endpoints, ['wss://hub.example/']);
+      // A page on this computer may still name a local peer.
+      for (const page of ['http://127.0.0.1:8080', 'http://localhost:3000', 'http://[::1]:8080']) {
+        const ok = readPeerConnectRequest({ endpoints: ['ws://127.0.0.1:8080'] }, page);
+        assert.strictEqual(ok.ok, true, page);
+      }
+    });
+
+    it('recognizes every spelling of this computer', function () {
+      for (const host of ['localhost', 'LOCALHOST.', 'app.localhost', '127.0.0.1', '127.255.0.9', '0.0.0.0', '[::1]', '::', '[::ffff:7f00:1]', '::ffff:0:0']) {
+        assert.strictEqual(isThisComputerHost(host), true, host);
+      }
+      for (const host of ['hub.example', '127.0.0.1.evil.example', 'localhost.evil.example', '10.0.0.1', '192.168.1.1', '[::2]', '::ffff:a00:1']) {
+        assert.strictEqual(isThisComputerHost(host), false, host);
+      }
+      // The URL parser folds short IPv4 forms before the check.
+      assert.strictEqual(isThisComputerHost(new URL('http://127.1/').hostname), true);
+      assert.strictEqual(isThisComputerHost(new URL('http://0x7f.1/').hostname), true);
+      assert.strictEqual(isThisComputerHost(new URL('http://[::ffff:127.0.0.1]/').hostname), true);
     });
   });
 
