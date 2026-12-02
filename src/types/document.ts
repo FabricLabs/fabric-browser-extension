@@ -2,7 +2,7 @@
  * Passport mirror of `@fabric/core/types/document` — a sealed blob tree with
  * one content key per blob (K_i), payment hash SHA256(K_i), and a Bitcoin-style
  * merkle root over ciphertext blob hashes. WebCrypto AES-256-GCM, bit-compatible
- * with core `functions/documentSealedExchange` (`aes-256-gcm-content-v1`:
+ * with core `Document` (`aes-256-gcm-content-v1`:
  * 12-byte IV, 16-byte tag appended to the ciphertext).
  *
  * Records are hash-only: no names, URLs, or bytes. Human metadata belongs in a

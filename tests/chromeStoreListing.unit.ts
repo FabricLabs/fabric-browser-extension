@@ -29,8 +29,19 @@ describe('Chrome Web Store listing pack', function () {
     permissions: string[];
     host_permissions: string[];
     content_scripts?: Array<{ matches?: string[] }>;
-    web_accessible_resources?: Array<{ matches?: string[] }>;
+    web_accessible_resources?: Array<{ matches?: string[], resources?: string[] }>;
+    content_security_policy?: { extension_pages?: string };
   };
+
+  it('no website can frame or load the approval pages', function () {
+    const exposed = ([] as string[]).concat(...(manifest.web_accessible_resources || []).map((r) => r.resources || []));
+    for (const page of ['popup.html', 'js/*', 'css/*']) assert.ok(!exposed.includes(page), `${page} is web-accessible`);
+    const csp = (manifest.content_security_policy && manifest.content_security_policy.extension_pages) || '';
+    assert.match(csp, /frame-ancestors 'none'/);
+    const built = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'manifest.json'), 'utf8'));
+    assert.deepStrictEqual(built.web_accessible_resources, manifest.web_accessible_resources);
+    assert.strictEqual(built.content_security_policy.extension_pages, csp);
+  });
 
   it('manifest uses a store-safe name, description, icons, and homepage', function () {
     assert.strictEqual(manifest.name, 'Fabric Passport');
@@ -82,6 +93,25 @@ describe('Chrome Web Store listing pack', function () {
     const html = fs.readFileSync(path.join(ROOT, 'store', 'privacy.html'), 'utf8');
     assert.ok(html.includes('Limited Use'));
     assert.ok(html.includes('security@fabric.pub'));
+  });
+
+  it('the release bundles leave out page capture and the budget agent', function () {
+    const markers = ['fabric-page-index', 'MarketAgentState', 'FABRIC_PAGE_INDEX_LIST'];
+    const jsDir = path.join(ROOT, 'assets', 'js');
+    const popups = fs.existsSync(jsDir)
+      ? fs.readdirSync(jsDir).filter((name) => /^popup\.[a-f0-9]+\.js$/.test(name)).map((name) => path.join(jsDir, name))
+      : [];
+    const files = [
+      path.join(ROOT, 'assets', 'background', 'serviceWorker.js'),
+      ...popups
+    ].filter((file) => fs.existsSync(file));
+    if (!files.length) this.skip();
+    const text = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+    const expectMarkers = process.env.PASSPORT_FILE_STORAGE === '1';
+    for (const marker of markers) {
+      if (expectMarkers) assert.ok(text.includes(marker), `release build should include ${marker}`);
+      else assert.ok(!text.includes(marker), `release build includes ${marker}`);
+    }
   });
 
   it('store listing PNGs exist at required sizes', function () {

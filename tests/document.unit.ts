@@ -4,7 +4,7 @@ import { FabricDocument, SEAL_SCHEME, MANIFEST_TYPE } from '../src/types/documen
 
 // Core reference (sibling checkout or installed @fabric/core).
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const sealedExchange = require('@fabric/core/functions/documentSealedExchange');
+const sealedExchange = require('@fabric/core/types/document');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const CoreDocument = require('@fabric/core/types/document');
 

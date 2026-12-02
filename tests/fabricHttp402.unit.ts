@@ -3,12 +3,19 @@
 import * as assert from 'assert';
 import { Buffer } from 'buffer';
 import {
+  bolt11AmountSats,
   decodeFabricPaymentRequestHeader,
   parseL402WWWAuthenticate,
   resolveBolt11From402
 } from '../src/utils/fabricHttp402';
 
 describe('fabricHttp402 (402 payment headers)', () => {
+  it('reads the amount from the BOLT11 invoice, not from a site claim', () => {
+    assert.strictEqual(bolt11AmountSats('lnbc2500u1pjexample'), 250000);
+    assert.strictEqual(bolt11AmountSats('lnbc1pjexample'), null);
+    assert.strictEqual(bolt11AmountSats(''), null);
+  });
+
   it('rejects oversize payment-request header strings before decode', () => {
     const huge = 'a'.repeat(20000);
     assert.strictEqual(decodeFabricPaymentRequestHeader(huge), null);
