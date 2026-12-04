@@ -119,7 +119,7 @@ describe('fabricSiteMessage', function () {
     const delegate = new Key();
     const c = passport.createChallenge({ origin: SITE });
     const device = accountKeys.deriveAccount(master, { account: 1, network: 'mainnet' }).identity.pubkey;
-    const answer = passport.signAssertion({ challenge: c.uri, origin: SITE, signer: 'hub', network: 'mainnet', device }, delegate);
+    const answer = passport.signAssertion({ challenge: c.uri, origin: SITE, signer: 'hub', network: 'mainnet', device, identity: 'main' }, delegate);
     const ok = verifyPageAssertion(answer.uri, { ...expectations(c), signers: ['hub'], pubkey: delegate.pubkey, device });
     assert.ok(ok.ok);
     assert.ok(!verifyPageAssertion(answer.uri, { ...expectations(c), signers: ['hub'], pubkey: new Key().pubkey, device }).ok);
