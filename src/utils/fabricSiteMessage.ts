@@ -288,6 +288,8 @@ export function signPassportAssertion (params: {
     origin: params.origin,
     peer: params.peer || undefined,
     sessionKey: params.sessionKey || undefined,
+    // The key is already the one chosen for this site (siteIdentityKey); core must not derive another.
+    identity: 'main',
     signer: PASSPORT_SIGNER,
     network: keys.network,
     disclose,

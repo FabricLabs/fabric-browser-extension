@@ -1,12 +1,20 @@
 $ npm i --allow-git=all
 npm warn deprecated whatwg-encoding@2.0.0: Use @exodus/bytes instead for a more spec-conformant and faster implementation
 
-added 929 packages, and audited 930 packages in 34s
+added 929 packages, and audited 930 packages in 39s
 
 206 packages are looking for funding
   run `npm fund` for details
 
-found 0 vulnerabilities
+4 low severity vulnerabilities
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
 npm warn install-scripts 5 packages had install scripts blocked because they are not covered by allowScripts:
 npm warn install-scripts   @fabric/core@0.1.0 (install: node scripts/install-native.js)
 npm warn install-scripts   zeromq@6.8.0 (install: node ./script/install.js)
