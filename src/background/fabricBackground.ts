@@ -1,6 +1,11 @@
 'use strict';
 
-import { FABRIC_MESH_HUB_REGISTRATION_KEY, FABRIC_STATE_STORAGE_KEY } from '../constants/fabricExtension';
+import {
+  FABRIC_MESH_HUB_REGISTRATION_KEY,
+  FABRIC_MESH_LOCAL_CONTRACT_KEY,
+  FABRIC_MESH_STATUS_KEY,
+  FABRIC_STATE_STORAGE_KEY
+} from '../constants/fabricExtension';
 import { privateGet } from '../utils/privateStore';
 import { handleFabricRuntimeMessage } from './fabricBackgroundRuntimeMessages';
 import { forgetParticipant, registerDelegationBackground } from './delegation';
@@ -97,10 +102,23 @@ async function ensureOffscreenDocument (): Promise<void> {
   }
 }
 
+/** The local contract summary the popup left in session storage, or null. */
+async function readLocalContractSummary (): Promise<unknown> {
+  try {
+    if (!chrome.storage.session) return null;
+    const got = await chrome.storage.session.get(FABRIC_MESH_LOCAL_CONTRACT_KEY);
+    return got[FABRIC_MESH_LOCAL_CONTRACT_KEY] ?? null;
+  } catch (err: unknown) {
+    swallowNonFatal('mesh-local-contract', err);
+    return null;
+  }
+}
+
 async function syncMeshFromStorage (): Promise<void> {
   try {
     const hub = await extractMeshHubAddress();
     await ensureOffscreenDocument();
+    postToMesh({ type: 'SET_LOCAL_CONTRACT', summary: await readLocalContractSummary() });
     if (hub) postToMesh({ type: 'START_MESH', hubAddress: hub });
     else postToMesh({ type: 'STOP_MESH' });
   } catch (e: unknown) {
@@ -189,8 +207,12 @@ export function registerFabricBackground (): void {
 
   if (chrome.storage.session && chrome.storage.session.onChanged) {
     chrome.storage.session.onChanged.addListener((changes) => {
+      const summary = changes[FABRIC_MESH_LOCAL_CONTRACT_KEY];
+      if (summary) postToMesh({ type: 'SET_LOCAL_CONTRACT', summary: summary.newValue ?? null });
       const master = changes[PASSPORT_MASTER_SESSION_KEY];
       if (!master || (typeof master.newValue === 'string' && master.newValue)) return;
+      void chrome.storage.session.remove(FABRIC_MESH_LOCAL_CONTRACT_KEY)
+        .catch((err: unknown) => swallowNonFatal('mesh-local-contract-lock', err));
       void dropSignInsOnLock().catch((err: unknown) => swallowNonFatal('passport-lock-sessions', err));
     });
   }

@@ -50,6 +50,12 @@ export default function HubAllowlistPanel (): React.ReactElement {
         (<code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>), and the extra
         hubs you add below. Built in: {DEFAULT_FABRIC_HUB_ORIGINS.join(', ')}.
       </p>
+      <Message size="tiny" warning>
+        When you sign in to a trusted hub for the first time, Passport offers your <strong>main
+        identity</strong>, not a separate one, so every trusted hub can tell it is you. A
+        <code> *.example.org</code> entry trusts every site under that domain. Add only hubs you run or
+        rely on; each one is listed under Peers.
+      </Message>
       <p>
         An <code>http://</code> hub is not encrypted: anyone between you and it can read and
         change what Passport sends. Add one only on a network you trust, such as your own LAN.

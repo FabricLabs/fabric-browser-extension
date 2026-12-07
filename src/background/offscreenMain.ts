@@ -6,8 +6,10 @@ import {
   meshEnsurePeerConnection,
   meshDropPeerConnection,
   meshPublishFabricWire,
-  meshPublishInventoryRequest
+  meshPublishInventoryRequest,
+  meshSetLocalContract
 } from './fabricMeshOffscreen';
+import { readLocalContractSummary } from '../fabric/passportMeshPeer';
 
 const port = chrome.runtime.connect({ name: 'fabric-mesh-runtime' });
 
@@ -16,6 +18,9 @@ port.onMessage.addListener((msg: unknown) => {
   const m = msg as Record<string, unknown>;
   if (m.type === 'START_MESH' && typeof m.hubAddress === 'string') {
     startMeshSignaling(m.hubAddress);
+  }
+  if (m.type === 'SET_LOCAL_CONTRACT') {
+    meshSetLocalContract(readLocalContractSummary(m.summary));
   }
   if (m.type === 'STOP_MESH') {
     stopMeshSignaling();

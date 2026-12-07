@@ -27,7 +27,7 @@ import { wordlists } from 'bip39';
 import { BIP32Factory } from 'bip32';
 import * as ecc from 'tiny-secp256k1';
 import * as bitcoin from 'bitcoinjs-lib';
-import { FABRIC_STATE_STORAGE_KEY } from '../constants/fabricExtension';
+import { FABRIC_MESH_LOCAL_CONTRACT_KEY, FABRIC_STATE_STORAGE_KEY } from '../constants/fabricExtension';
 import { shortAuthor } from '../background/meshNotifications';
 import { privateGet, privateRemove, privateSet } from '../utils/privateStore';
 import {
@@ -47,13 +47,15 @@ import PaymentRequestPrompt from './PaymentRequestPrompt';
 import FederationsPanel from './FederationsPanel';
 import SettingsView from './settings/SettingsView';
 import { DEFAULT_BITCOIN_NODES, DEFAULT_FABRIC_NODES, type BitcoinNode, type FabricNode } from './settings/nodeCatalog';
+import { normalizeRelayNodes } from './settings/fabricRelay';
+import { localContractSummary } from '../fabric/passportMeshPeer';
 import { clampAutoLockMinutes, DEFAULT_AUTO_LOCK_MINUTES } from './settings/lockTimer';
 import crypto from 'crypto';
 
 bitcoin.initEccLib(ecc);
 
 // Semantic UI
-import { Button, Message, Loader, Segment, Form, Input, TextArea, List, Icon, Modal, Popup } from 'semantic-ui-react';
+import { Button, Message, Loader, Segment, Form, Input, TextArea, List, Icon, Modal, Popup, Table } from 'semantic-ui-react';
 import { DEFAULT_FABRIC_HUB_ORIGINS } from '../utils/fabricHubAllowlist';
 import {
   ACCOUNT_NETWORKS,
@@ -101,6 +103,48 @@ import {
   type BitcoinStatus
 } from '../fabric/bitcoinService';
 import { requestHubRegtestFaucet } from '../utils/fabricHubFaucet';
+import {
+  createFabricMessage,
+  fabricMessageBody,
+  looksLikeFabricMessage,
+  readFabricMessage,
+  xOnlyPubkey,
+  type CreatedFabricMessage,
+  type FabricMessageCheck,
+  type ReadFabricMessage
+} from '../utils/fabricPasteMessage';
+import { classifyFabricFrame, type ClassifiedFabricMessage } from '../utils/fabricMessageKinds';
+import {
+  DEFAULT_IDENTITY,
+  accountRecord,
+  adoptMessage,
+  auditTrail,
+  entryBody,
+  frameId,
+  hasMessage,
+  linkPeer,
+  listMessages,
+  passportContractAvailable,
+  passportDigest,
+  reconcileAccounts,
+  recordCreatedMessage,
+  removeMessage,
+  unlinkPeer,
+  verifyPassportContract,
+  type PassportContractChain,
+  type PeerLinkInput,
+  type PassportFrameRecord,
+  type StatechainMessageRecord
+} from '../utils/passportContract';
+import { loadPassportContract, savePassportContract } from '../utils/statechainStore';
+import BitcoinReceivePage from './BitcoinReceivePage';
+import PeersPanel from './PeersPanel';
+import { rememberRegistration } from '../utils/peerBook';
+import BitcoinSendPage from './BitcoinSendPage';
+import { loadFederationMember, saveFederationMember } from '../services/federations';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const core = require('../utils/loadFabricPassport');
 
 const bip32 = BIP32Factory(ecc);
 
@@ -246,8 +290,8 @@ const truncateMiddle = (str: string | undefined, frontLen: number = 5, backLen: 
 /** Hub faucets only hand out coins on test networks. */
 const FAUCET_NETWORKS = new Set(['regtest', 'signet']);
 
-type KeyGenerationState = 'initial' | 'warning' | 'generating' | 'complete' | 'xprv_login' | 'logged_in' | 'wallet' | 'peers' | 'add_identity' | 'confirmation' | 'settings' | 'derivation_password_warning' | 'identity_detail' | 'login_selection' | 'seed_phrase_login' | 'sign_message' | 'verify_message' | 'derivation_password_entry';
-type WalletSubView = 'receive' | 'history' | 'send' | null;
+type KeyGenerationState = 'initial' | 'warning' | 'generating' | 'complete' | 'xprv_login' | 'logged_in' | 'wallet' | 'peers' | 'add_identity' | 'confirmation' | 'settings' | 'derivation_password_warning' | 'identity_detail' | 'login_selection' | 'seed_phrase_login' | 'sign_message' | 'verify_message' | 'messages' | 'send' | 'receive' | 'derivation_password_entry';
+type WalletSubView = 'history' | null;
 type PasswordState = 'input' | 'verifying' | 'error';
 
 /** One account + network of the Passport vault (keys only on the current one, while unlocked). */
@@ -258,7 +302,11 @@ const DEFAULT_SETTINGS = {
   bitcoinNodes: DEFAULT_BITCOIN_NODES,
   fabricNodes: DEFAULT_FABRIC_NODES,
   /** Optional; must match Hub `FABRIC_BITCOIN_XPUB_QUERY_TOKEN` when the hub gates xpub scans. */
-  xpubQueryToken: ''
+  xpubQueryToken: '',
+  /** Offers `localhost` as a Fabric Relay. */
+  developerMode: false,
+  /** Send the default identity's signed nickname to connected mesh peers. */
+  shareAlias: false
 };
 
 interface Settings {
@@ -266,6 +314,8 @@ interface Settings {
   bitcoinNodes: BitcoinNode[];
   fabricNodes: FabricNode[];
   xpubQueryToken: string;
+  developerMode: boolean;
+  shareAlias: boolean;
 }
 
 function normalizeSettings (raw: Partial<Settings> | undefined): Settings {
@@ -276,9 +326,11 @@ function normalizeSettings (raw: Partial<Settings> | undefined): Settings {
   return {
     autoLockTimer,
     bitcoinNodes: Array.isArray(raw?.bitcoinNodes) ? raw.bitcoinNodes : DEFAULT_SETTINGS.bitcoinNodes,
-    fabricNodes: Array.isArray(raw?.fabricNodes) ? raw.fabricNodes : DEFAULT_SETTINGS.fabricNodes,
+    fabricNodes: normalizeRelayNodes(raw?.fabricNodes ?? DEFAULT_SETTINGS.fabricNodes, raw?.developerMode === true),
     xpubQueryToken:
-      typeof raw?.xpubQueryToken === 'string' ? raw.xpubQueryToken : DEFAULT_SETTINGS.xpubQueryToken
+      typeof raw?.xpubQueryToken === 'string' ? raw.xpubQueryToken : DEFAULT_SETTINGS.xpubQueryToken,
+    developerMode: raw?.developerMode === true,
+    shareAlias: raw?.shareAlias === true
   };
 }
 
@@ -492,6 +544,14 @@ const IdentityManager = () => {
   const [isUnlocking, setIsUnlocking] = useState(false);
   const [isSigning, setIsSigning] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
+  /** Create Message / Import Message: a `fabric:` frame (default) or a Bitcoin signed message. */
+  const [messageFormat, setMessageFormat] = useState<'fabric' | 'bitcoin'>('fabric');
+  const [createdFabric, setCreatedFabric] = useState<CreatedFabricMessage | null>(null);
+  /** Import Message: pubkey the reader expects to have signed (optional, like the address in a Bitcoin check). */
+  const [expectedFabricSigner, setExpectedFabricSigner] = useState<string>('');
+  const [fabricMessageError, setFabricMessageError] = useState<string | null>(null);
+  const [pastedFabricMessage, setPastedFabricMessage] = useState<string>('');
+  const [readFabricResult, setReadFabricResult] = useState<ReadFabricMessage | null>(null);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
   const [storageHydrated, setStorageHydrated] = useState(false);
   /** Settings secrets (RPC credentials, xpub token): sealed under the master; see `settingsSecrets.ts`. */
@@ -499,6 +559,8 @@ const IdentityManager = () => {
   /** True once this popup has sealed the in-memory secrets into the record. */
   const secretsSealedRef = useRef(false);
   const [nodeSigninBusy, setNodeSigninBusy] = useState(false);
+  const [confirmRegister, setConfirmRegister] = useState(false);
+  const [peersReload, setPeersReload] = useState(0);
   const [nodeSigninResult, setNodeSigninResult] = useState<{ ok: boolean; fabricPeerId?: string; clock?: number; nodeAddress?: string; error?: string } | null>(null);
   const [arcNotifications, setArcNotifications] = useState<Array<{
     key: string;
@@ -521,11 +583,7 @@ const IdentityManager = () => {
   const [walletTxsLoading, setWalletTxsLoading] = useState(false);
   const [walletView, setWalletView] = useState<WalletSubView>(null);
   const [btcStatus, setBtcStatus] = useState<BitcoinStatus | null>(null);
-  const [receiveAddr, setReceiveAddr] = useState<string | null>(null);
   const [receiveAddrIdx, setReceiveAddrIdx] = useState(0);
-  const [sendAddr, setSendAddr] = useState('');
-  const [sendAmountSats, setSendAmountSats] = useState('');
-  const [sendError, setSendError] = useState<string | null>(null);
   const [faucetAddr, setFaucetAddr] = useState('');
   const [faucetAmountSats, setFaucetAmountSats] = useState('10000');
   const [faucetLoading, setFaucetLoading] = useState(false);
@@ -535,7 +593,9 @@ const IdentityManager = () => {
     autoLockTimer: DEFAULT_SETTINGS.autoLockTimer,
     bitcoinNodes: DEFAULT_SETTINGS.bitcoinNodes,
     fabricNodes: DEFAULT_SETTINGS.fabricNodes,
-    xpubQueryToken: DEFAULT_SETTINGS.xpubQueryToken
+    xpubQueryToken: DEFAULT_SETTINGS.xpubQueryToken,
+    developerMode: DEFAULT_SETTINGS.developerMode,
+    shareAlias: DEFAULT_SETTINGS.shareAlias
   });
 
   // Create a memoized version of the wordlist
@@ -592,6 +652,97 @@ const IdentityManager = () => {
     return active ? active.hubAddress.replace(/\/+$/, '') : null;
   }, [settings.fabricNodes]);
 
+  /**
+   * The Passport contract (local Statechain): this seed's signed chain of
+   * accounts, nicknames, and messages. Open only while Passport is unlocked,
+   * since every entry is signed by the default identity.
+   */
+  const [statechain, setStatechain] = useState<PassportContractChain | null>(null);
+  /** Why the stored contract failed its replay, if it did: it is shown, never extended. */
+  const [statechainProblem, setStatechainProblem] = useState<string | null>(null);
+  const [adoptNotice, setAdoptNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isAdopting, setIsAdopting] = useState(false);
+  const [openMessageId, setOpenMessageId] = useState<string | null>(null);
+  const [openFrameId, setOpenFrameId] = useState<string | null>(null);
+  /** The Accounts panel on the account detail page, behind its toolbar button. */
+  const [showAccountsPanel, setShowAccountsPanel] = useState(false);
+  const chainRef = useRef<PassportContractChain | null>(null);
+  const chainBrokenRef = useRef(false);
+  const chainQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+
+  /** Apply `change` to the latest chain, one change at a time, and save the result. */
+  const updateStatechain = (change: (chain: PassportContractChain) => PassportContractChain): Promise<PassportContractChain> => {
+    const run = chainQueueRef.current.then(async () => {
+      const current = chainRef.current;
+      if (!current) throw new Error('Unlock Passport to use Messages.');
+      if (chainBrokenRef.current) throw new Error('Your Passport contract did not verify; it is read-only.');
+      const next = change(current);
+      if (next !== current) {
+        await savePassportContract(next);
+        chainRef.current = next;
+        setStatechain(next);
+      }
+      return next;
+    });
+    chainQueueRef.current = run.catch(() => undefined);
+    return run;
+  };
+
+  /** `LINK_PEER`: a peer saw one of our identities (sign-in or registration). */
+  const recordPeerLink = (link: PeerLinkInput) => {
+    const master = masterXprv;
+    setPeersReload((n) => n + 1);
+    if (!master) return;
+    void updateStatechain((chain) => linkPeer(chain, master, link))
+      .catch((err: unknown) => swallowNonFatal('passport-contract-link-peer', err));
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    chainRef.current = null;
+    setStatechain(null);
+    setStatechainProblem(null);
+    if (!masterXprv || !passportContractAvailable()) return;
+    const master = masterXprv;
+    chainQueueRef.current = chainQueueRef.current.then(async () => {
+      const { chain, created } = await loadPassportContract(master);
+      if (cancelled) return;
+      const check = verifyPassportContract(chain, master);
+      chainBrokenRef.current = !check.ok;
+      setStatechainProblem(check.ok ? null : `Entry ${check.index + 1}: ${check.error}`);
+      if (created) await savePassportContract(chain);
+      if (cancelled) return;
+      chainRef.current = chain;
+      setStatechain(chain);
+    }).catch((err: unknown) => swallowNonFatal('passport-contract-load', err));
+    return () => { cancelled = true; };
+  }, [masterXprv]);
+
+  // Accounts opened or renamed in the vault become REGISTER_ACCOUNT / SET_ALIAS entries.
+  const statechainId = statechain ? statechain.contract : null;
+  useEffect(() => {
+    if (!masterXprv || !vault || !statechainId) return;
+    const master = masterXprv;
+    const views = vaultAccounts(vault).map(v => ({ account: v.account, network: v.network, label: v.label }));
+    updateStatechain(chain => reconcileAccounts(chain, master, views))
+      .catch((err: unknown) => swallowNonFatal('passport-contract-accounts', err));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [masterXprv, vault, statechainId]);
+
+  // Passport's mesh peer runs with a summary of this contract (never the contract itself).
+  const defaultAlias = statechain ? accountRecord(statechain, DEFAULT_IDENTITY)?.alias?.name ?? null : null;
+  useEffect(() => {
+    const session = typeof chrome !== 'undefined' && chrome.storage ? chrome.storage.session : undefined;
+    if (!session) return;
+    if (statechain && !statechainProblem) {
+      void session.set({ [FABRIC_MESH_LOCAL_CONTRACT_KEY]: localContractSummary(statechain, settings.shareAlias) })
+        .catch((err: unknown) => swallowNonFatal('mesh-local-contract', err));
+    } else if (storageHydrated && !masterXprv) {
+      void session.remove(FABRIC_MESH_LOCAL_CONTRACT_KEY)
+        .catch((err: unknown) => swallowNonFatal('mesh-local-contract', err));
+    }
+  }, [statechain, statechainProblem, settings.shareAlias, storageHydrated, masterXprv]);
+
   const performAutoLock = useCallback((timedOut = false) => {
     setMasterXprv(prev => {
       if (prev && timedOut) setShowAutoLockBanner(true);
@@ -618,7 +769,7 @@ const IdentityManager = () => {
     setClipboardNotice(null);
 
     setState(s => {
-      if (s === 'sign_message' || s === 'verify_message' || s === 'identity_detail') return 'logged_in';
+      if (s === 'sign_message' || s === 'verify_message' || s === 'messages' || s === 'identity_detail') return 'logged_in';
       if (s === 'settings') return 'logged_in';
       if (s === 'add_identity') return 'logged_in';
       const interrupted: KeyGenerationState[] = [
@@ -692,6 +843,11 @@ const IdentityManager = () => {
       window.removeEventListener('touchstart', bump);
     };
   }, [storageHydrated, settings.autoLockTimer, bumpUserActivity]);
+
+  // Each screen opens at its top (a tall screen scrolls the popup).
+  useEffect(() => {
+    if (typeof window !== 'undefined') window.scrollTo(0, 0);
+  }, [state]);
 
   useEffect(() => {
     if (!showUnlockModal) return undefined;
@@ -1036,6 +1192,7 @@ const IdentityManager = () => {
 
   const handleBackFromDetail = () => {
     setSelectedKey(null);
+    setShowAccountsPanel(false);
     setShowSensitiveInfo(false);
     setState('logged_in');
   };
@@ -1047,7 +1204,6 @@ const IdentityManager = () => {
       setVault(switchAccount(vault, { ...pair, master: masterXprv, label }));
       setWalletBalance(null);
       setWalletTxs([]);
-      setReceiveAddr(null);
       setReceiveAddrIdx(0);
       bumpUserActivity();
       return null;
@@ -1092,7 +1248,6 @@ const IdentityManager = () => {
       master = unlockVault(vault, lockPwd);
     } catch (err: unknown) {
       if (err && typeof err === 'object' && (err as { code?: string }).code === 'FABRIC_ACCOUNT_VAULT_MISMATCH') {
-        setReceiveAddr(null);
         setMasterXprv(null);
         return 'This Passport’s saved accounts were changed outside Passport. Restore it from your backup or seed phrase.';
       }
@@ -1137,6 +1292,115 @@ const IdentityManager = () => {
       },
       () => setClipboardNotice(null)
     );
+  };
+
+  const resetMessageForms = () => {
+    setMessageFormat('fabric');
+    setMessageToSign('');
+    setSignature(null);
+    setShowSignature(false);
+    setVerificationResult(null);
+    setMessageToVerify('');
+    setSignatureToVerify('');
+    setPubkeyToVerify('');
+    setCreatedFabric(null);
+    setFabricMessageError(null);
+    setPastedFabricMessage('');
+    setExpectedFabricSigner('');
+    setAdoptNotice(null);
+    setReadFabricResult(null);
+    setSignUnlockPassword('');
+    setSignUnlockError(null);
+    setClipboardNotice(null);
+  };
+
+  const handleCreateFabricMessage = () => {
+    setFabricMessageError(null);
+    setCreatedFabric(null);
+    try {
+      const pk = signingIdentity && signingIdentity.privateKeyHex;
+      if (!pk || !signingIdentity) throw new Error('Unlock Passport to create a message.');
+      const created = createFabricMessage(messageToSign, pk);
+      setCreatedFabric(created);
+      const master = masterXprv;
+      const by = { account: signingIdentity.account, network: signingIdentity.network };
+      if (master) {
+        updateStatechain(chain => recordCreatedMessage(chain, master, created, by))
+          .catch((err: unknown) => swallowNonFatal('passport-contract-create', err));
+      }
+    } catch (err: unknown) {
+      setFabricMessageError(err instanceof Error ? err.message : 'Could not create the message.');
+    }
+  };
+
+  const handleReadFabricMessage = (text: string = pastedFabricMessage, expected: string = expectedFabricSigner) => {
+    setAdoptNotice(null);
+    setReadFabricResult(text.trim() ? readFabricMessage(text, { expectedSigner: expected }) : null);
+  };
+
+  /** What kind of message a verified read is (group invite, wallet invite, text, …). */
+  const classifyRead = (r: ReadFabricMessage): ClassifiedFabricMessage | null => {
+    if (!r.ok) return null;
+    try {
+      const parsed = core.fabricUri.parseFabricUriBytes(r.uri);
+      return parsed.ok ? classifyFabricFrame(parsed.buffer, r.author) : null;
+    } catch (err: unknown) {
+      swallowNonFatal('fabric-classify', err);
+      return null;
+    }
+  };
+
+  const handleAdoptMessage = async (r: ReadFabricMessage) => {
+    if (!r.ok || !statechain || !masterXprv || isAdopting) return;
+    const master = masterXprv;
+    const kind = classifyRead(r);
+    if (!kind) return;
+    setIsAdopting(true);
+    setAdoptNotice(null);
+    try {
+      let adopted = false;
+      const chain = await updateStatechain((current) => {
+        const result = adoptMessage(current, master, r, kind);
+        adopted = result.adopted;
+        return result.chain;
+      });
+      if (!adopted) {
+        setAdoptNotice({ ok: true, text: 'This message is already in your Statechain.' });
+        return;
+      }
+      let extra = '';
+      // A multi-sig invitation for this account's cosigner key also goes to Federations, to accept or decline there.
+      if (kind.kind === 'FederationInvite' && signingIdentity && kind.invitees.includes(xOnlyPubkey(signingIdentity.cosignerPubkey || '') || '')) {
+        if (cosignerHex && activeHubBase) {
+          try {
+            const member = await loadFederationMember(activeHubBase, cosignerHex);
+            member.receive(r.uri);
+            await saveFederationMember(member);
+            extra = ' The invitation is waiting in Wallet → Federations: accept or decline it there.';
+          } catch (err: unknown) {
+            extra = ` Federations could not take it: ${err instanceof Error ? err.message : String(err)}.`;
+          }
+        } else {
+          extra = ' Choose a Fabric node in Settings to answer it in Wallet → Federations.';
+        }
+      }
+      setAdoptNotice({ ok: true, text: `Adopted into your Statechain (clock ${chain.state.clock}).${extra}` });
+    } catch (err: unknown) {
+      setAdoptNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not adopt the message.' });
+    } finally {
+      setIsAdopting(false);
+    }
+  };
+
+  const handleRemoveMessage = async (id: string) => {
+    if (!statechain || !masterXprv) return;
+    const master = masterXprv;
+    try {
+      await updateStatechain(chain => removeMessage(chain, master, id));
+      setOpenMessageId(null);
+    } catch (err: unknown) {
+      swallowNonFatal('statechain-remove', err);
+    }
   };
 
   const handleSignMessage = async () => {
@@ -1308,19 +1572,138 @@ const IdentityManager = () => {
     }
   };
 
+  const monoBox: React.CSSProperties = {
+    fontFamily: 'monospace',
+    fontSize: '0.85em',
+    wordBreak: 'break-all'
+  };
+
+  /** Fabric message vs. Bitcoin signed message, shared by Create and Read. */
+  const renderMessageFormatToggle = () => (
+    <Button.Group size="mini" fluid style={{ marginBottom: '1em' }}>
+      <Button
+        type="button"
+        active={messageFormat === 'fabric'}
+        color={messageFormat === 'fabric' ? 'blue' : undefined}
+        onClick={() => {
+          setMessageFormat('fabric');
+          setVerificationResult(null);
+        }}
+      >
+        Fabric message
+      </Button>
+      <Button
+        type="button"
+        active={messageFormat === 'bitcoin'}
+        color={messageFormat === 'bitcoin' ? 'blue' : undefined}
+        onClick={() => {
+          setMessageFormat('bitcoin');
+          setFabricMessageError(null);
+        }}
+      >
+        Bitcoin signed message
+      </Button>
+    </Button.Group>
+  );
+
   const renderSignMessageState = () => {
+    const fabric = messageFormat === 'fabric';
     return (
       <Message className="fade-in">
-        <Message.Header>Sign Message</Message.Header>
+        <Message.Header>Create Message</Message.Header>
         <Message.Content>
-          <p style={{ marginBottom: '1em', color: 'rgba(255,255,255,0.85)' }}>
-            Signs locally when your key is unlocked (no Bitcoin node required). Optionally uses RPC if there is no local key — point the node URL at Bitcoin Core or at the Hub path <code style={{ fontSize: '0.85em' }}>/services/bitcoin</code> for JSON-RPC passthrough.
+          {renderMessageFormatToggle()}
+          <p style={{ marginBottom: '1em', opacity: 0.85 }}>
+            {fabric
+              ? 'Write a message and Passport signs it with this account\'s Fabric identity. Copy the fabric: message and paste it anywhere: the recipient opens it with Import Message (in Passport, Hub, or GoonCitizen) to see who wrote it.'
+              : 'Signs a Bitcoin signed message with this account\'s key, locally when Passport is unlocked. With no local key it uses the active Bitcoin node over RPC.'}
           </p>
           {clipboardNotice && (
             <Message size="tiny" positive onDismiss={() => setClipboardNotice(null)}>
               {clipboardNotice}
             </Message>
           )}
+          {fabric ? (
+            <Form>
+              <Form.Field>
+                <label>Message</label>
+                <TextArea
+                  placeholder="Write your message"
+                  value={messageToSign}
+                  onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
+                    setMessageToSign(e.target.value);
+                    setCreatedFabric(null);
+                    setFabricMessageError(null);
+                  }}
+                  rows={4}
+                />
+              </Form.Field>
+              {renderCreateFabricPreview()}
+              {fabricMessageError && (
+                <Message negative size="small">
+                  <Message.Header>Could not create the message</Message.Header>
+                  <p>{fabricMessageError}</p>
+                </Message>
+              )}
+              {createdFabric && (
+                <>
+                  <Message positive size="small">
+                    <Message.Header>Message created and verified</Message.Header>
+                    <p>Copy it and send it any way you like. Anyone can read it with Import Message; only you could have signed it.</p>
+                  </Message>
+                  <Form.Field>
+                    <label>Fabric message</label>
+                    <TextArea
+                      readOnly
+                      value={createdFabric.uri}
+                      rows={4}
+                      onFocus={(e: React.FocusEvent<HTMLTextAreaElement>) => e.target.select()}
+                      style={{ fontFamily: 'monospace', fontSize: '0.8em' }}
+                    />
+                  </Form.Field>
+                </>
+              )}
+              <Button.Group vertical fluid style={{ marginTop: '1em' }}>
+                {createdFabric ? (
+                  <>
+                    <Button
+                      primary
+                      type="button"
+                      icon="copy outline"
+                      content="Copy message"
+                      onClick={() => copyWithNotice(createdFabric.uri, 'Message')}
+                    />
+                    <Button
+                      type="button"
+                      basic
+                      icon="copy outline"
+                      content="Copy message + key + signature"
+                      onClick={() => {
+                        const block = `Message:\n${messageToSign}\n\nPublic key (x-only hex):\n${createdFabric.author || ''}\n\nSignature (BIP340, hex):\n${createdFabric.signature || ''}\n\nFabric message:\n${createdFabric.uri}`;
+                        copyWithNotice(block, 'Sign bundle');
+                      }}
+                    />
+                  </>
+                ) : (
+                  <Button
+                    primary
+                    type="button"
+                    content="Create message"
+                    onClick={handleCreateFabricMessage}
+                    disabled={!messageToSign.trim() || !signingIdentity?.privateKeyHex}
+                  />
+                )}
+                <Button
+                  type="button"
+                  content="Go back"
+                  onClick={() => {
+                    resetMessageForms();
+                    setState('messages');
+                  }}
+                />
+              </Button.Group>
+            </Form>
+          ) : (
           <Form>
             <Form.Field>
               <label>Message to sign</label>
@@ -1333,7 +1716,7 @@ const IdentityManager = () => {
               />
               {!messageToSign.trim() && (
                 <Message size="tiny" color="yellow">
-                  Enter a message, then sign.
+                  Enter a message, then sign it.
                 </Message>
               )}
             </Form.Field>
@@ -1412,19 +1795,446 @@ const IdentityManager = () => {
               <Button
                 content="Go back"
                 onClick={() => {
-                  setMessageToSign('');
-                  setSignature(null);
-                  setPubkeyToVerify('');
-                  setVerificationResult(null);
-                  setShowSignature(false);
-                  setSignUnlockPassword('');
-                  setSignUnlockError(null);
-                  setClipboardNotice(null);
-                  setState('logged_in');
+                  resetMessageForms();
+                  setState('messages');
                 }}
               />
             </Button.Group>
           </Form>
+          )}
+        </Message.Content>
+      </Message>
+    );
+  };
+
+  /** Which of this Passport's accounts holds `pubkey` (x-only or compressed), if any. */
+  const accountForPubkey = (pubkey: string | null): Identity | null => {
+    const x = pubkey ? xOnlyPubkey(pubkey) : null;
+    if (!x) return null;
+    return identities.find(i => xOnlyPubkey(i.publicKeyHex || '') === x) ?? null;
+  };
+
+  const formatWhen = (iso: string | null): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  };
+
+  type FabricRow = { label: string; value: React.ReactNode; copy?: string | null; mono?: boolean; scroll?: boolean };
+
+  /** One message laid out as label / value rows, with copy where it helps. */
+  const renderFabricTable = (rows: FabricRow[], ariaLabel: string) => (
+    <Table
+      inverted
+      compact
+      definition
+      unstackable
+      size="small"
+      aria-label={ariaLabel}
+      style={{ background: '#2a2b2d', marginBottom: '0.75em', tableLayout: 'fixed' }}
+    >
+      <Table.Body>
+        {rows.map((row) => (
+          <Table.Row key={row.label}>
+            <Table.Cell style={{ width: '30%', verticalAlign: 'top', fontSize: '0.85em' }}>{row.label}</Table.Cell>
+            <Table.Cell style={{ verticalAlign: 'top' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.4em' }}>
+                <div style={{
+                  flex: 1,
+                  minWidth: 0,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: row.mono ? 'break-all' : 'break-word',
+                  ...(row.scroll ? { maxHeight: '12em', overflow: 'auto' } : {}),
+                  ...(row.mono ? { fontFamily: 'monospace', fontSize: '0.8em' } : {})
+                }}
+                >
+                  {row.value}
+                </div>
+                {row.copy ? (
+                  <Icon
+                    name="copy"
+                    link
+                    aria-label={`Copy ${row.label.toLowerCase()}`}
+                    onClick={() => copyWithNotice(row.copy || '', row.label)}
+                    style={{ flexShrink: 0 }}
+                  />
+                ) : null}
+              </div>
+            </Table.Cell>
+          </Table.Row>
+        ))}
+      </Table.Body>
+    </Table>
+  );
+
+  const checkIcon = (c: FabricMessageCheck) => (
+    <Icon
+      name={c.ok === true ? 'check circle' : c.ok === false ? 'times circle' : 'minus circle'}
+      color={c.ok === true ? 'green' : c.ok === false ? 'red' : 'grey'}
+    />
+  );
+
+  /** Create Message: what will be signed, then what was signed. */
+  const renderCreateFabricPreview = () => {
+    const signer = signingIdentity;
+    const c = createdFabric;
+    const bodyBytes = c ? c.bodyLength : Buffer.byteLength(fabricMessageBody(messageToSign, new Date().toISOString()), 'utf8');
+    const rows: FabricRow[] = [
+      { label: 'Type', value: c ? c.type : 'ChatMessage' },
+      {
+        label: 'Signer',
+        value: signer
+          ? <>{signer.name} <span style={{ opacity: 0.65 }}>#{signer.account} · {signer.network}</span></>
+          : 'Unlock Passport to sign'
+      },
+      {
+        label: 'Public key',
+        value: c ? c.author : (signer ? xOnlyPubkey(signer.publicKeyHex || '') || '—' : '—'),
+        copy: c ? c.author : (signer ? xOnlyPubkey(signer.publicKeyHex || '') : null),
+        mono: true
+      },
+      { label: 'Created', value: c ? formatWhen(c.created) : 'When you create it' },
+      {
+        label: 'Message',
+        value: messageToSign.trim() ? messageToSign : <span style={{ opacity: 0.55 }}>Nothing yet</span>,
+        scroll: true
+      },
+      { label: 'Size', value: `${bodyBytes} byte body · ${bodyBytes + 208} byte frame` },
+      { label: 'Body hash', value: c ? c.hash : '—', copy: c ? c.hash : null, mono: !!c },
+      { label: 'Signature', value: c ? c.signature : 'BIP340 Schnorr, made when you create it', copy: c ? c.signature : null, mono: !!c }
+    ];
+    if (c) {
+      rows.push({
+        label: 'Verified',
+        value: (
+          <>
+            {c.checks.map((check) => (
+              <div key={check.id}>{checkIcon(check)} {check.label}</div>
+            ))}
+          </>
+        )
+      });
+    }
+    return renderFabricTable(rows, c ? 'Created message' : 'Message preview');
+  };
+
+  const renderReadFabricResult = (r: ReadFabricMessage) => {
+    if (!r.ok) {
+      return (
+        <Message negative size="small">
+          <Message.Header>Cannot read this message</Message.Header>
+          <p>{r.error}</p>
+        </Message>
+      );
+    }
+    const mine = accountForPubkey(r.author);
+    const failed = r.checks.find(c => c.ok === false);
+    const verdict = r.verified
+      ? (mine ? `Valid signature by your account ${mine.name}.` : 'Valid signature by the author below.')
+      : failed ? failed.detail : 'Not signed: anyone could have written it.';
+    const message = r.content != null
+      ? r.content
+      : (r.body != null ? JSON.stringify(r.body, null, 2) : r.bodyText);
+    const rows: FabricRow[] = [
+      { label: 'Type', value: r.type },
+      {
+        label: 'Author',
+        value: r.author
+          ? <>{r.author}{mine ? <div style={{ fontFamily: 'inherit', opacity: 0.7 }}>Your account: {mine.name}</div> : null}</>
+          : 'None (not signed)',
+        copy: r.author,
+        mono: !!r.author
+      },
+      { label: 'Created', value: formatWhen(r.created) },
+      { label: 'Message', value: message, mono: r.content == null, scroll: true },
+      { label: 'Size', value: `${r.bodyLength} byte body · ${r.byteLength} byte frame` },
+      { label: 'Body hash', value: r.hash, copy: r.hash, mono: true },
+      { label: 'Signature', value: r.signature || '—', copy: r.signature, mono: !!r.signature }
+    ];
+    if (r.parent) rows.push({ label: 'Parent', value: r.parent, copy: r.parent, mono: true });
+    rows.push({
+      label: 'Checks',
+      value: (
+        <>
+          {r.checks.map((c) => (
+            <div key={c.id} style={{ marginBottom: '0.2em' }}>
+              {checkIcon(c)} <strong>{c.label}</strong>
+              <div style={{ fontSize: '0.85em', opacity: 0.75, marginLeft: '1.6em' }}>{c.detail}</div>
+            </div>
+          ))}
+        </>
+      )
+    });
+    return (
+      <>
+        <Message positive={r.verified} negative={!r.verified} size="small">
+          <Message.Header>{r.verified ? 'Verified' : 'Not verified'}</Message.Header>
+          <p>{verdict}</p>
+        </Message>
+        {renderFabricTable(rows, 'Message details')}
+      </>
+    );
+  };
+
+  const KIND_ICONS: Record<string, string> = {
+    Text: 'comment outline',
+    GroupOffer: 'users',
+    GroupPublish: 'users',
+    GroupInvite: 'user plus',
+    MissionBroadcast: 'rocket',
+    FederationInvite: 'key',
+    FederationMessage: 'key',
+    Nickname: 'tag',
+    Generic: 'envelope outline'
+  };
+
+  /** Which of this Passport's keys (identity or cosigner, any account) a message names. */
+  const yourKeyIn = (pubkeys: string[]): string | null => {
+    for (const i of identities) {
+      const id = xOnlyPubkey(i.publicKeyHex || '');
+      const co = xOnlyPubkey(i.cosignerPubkey || '');
+      if (id && pubkeys.includes(id)) return `${i.name} (identity)`;
+      if (co && pubkeys.includes(co)) return `${i.name} (cosigner)`;
+    }
+    return null;
+  };
+
+  /** The part of a message that depends on what it is: a group or wallet invitation, a mission, text. */
+  const renderMessageKind = (kind: ClassifiedFabricMessage | null) => {
+    if (!kind) return null;
+    const forYou = kind.invitees.length ? yourKeyIn(kind.invitees) : null;
+    const rows: Array<{ label: string; value: React.ReactNode; mono?: boolean; copy?: string | null }> =
+      kind.rows.map((r) => ({ label: r.label, value: r.value, mono: r.mono, copy: r.mono ? r.value : null }));
+    return (
+      <Segment style={{ marginBottom: '0.75em' }} aria-label="Message kind">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5em', marginBottom: rows.length ? '0.5em' : 0 }}>
+          <Icon name={(KIND_ICONS[kind.kind] || 'envelope outline') as 'users'} size="large" />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '0.75em', textTransform: 'uppercase', opacity: 0.65 }}>{kind.label}</div>
+            <div style={{ fontWeight: 'bold', wordBreak: 'break-word' }}>{kind.title}</div>
+          </div>
+        </div>
+        {kind.invitees.length ? (
+          <p style={{ fontSize: '0.85em', margin: '0 0 0.5em' }}>
+            <Icon name={forYou ? 'check' : 'info circle'} color={forYou ? 'green' : 'grey'} />
+            {forYou
+              ? `Addressed to your account ${forYou}.`
+              : 'None of your accounts is named in it.'}
+          </p>
+        ) : null}
+        {kind.warnings.map((w) => (
+          <Message key={w} warning size="tiny" style={{ margin: '0 0 0.5em' }}>
+            <p>{w}</p>
+          </Message>
+        ))}
+        {rows.length ? renderFabricTable(rows, `${kind.label} details`) : null}
+      </Segment>
+    );
+  };
+
+  const FRAME_ICONS: Record<string, string> = {
+    PassportContract: 'id badge outline',
+    REGISTER_ACCOUNT: 'user plus',
+    SET_ALIAS: 'tag',
+    CREATE_MESSAGE: 'pencil alternate',
+    ADOPT_MESSAGE: 'download',
+    REMOVE_MESSAGE: 'trash alternate outline',
+    LINK_PEER: 'linkify',
+    UNLINK_PEER: 'unlink'
+  };
+
+  const FRAME_LABELS: Record<string, string> = {
+    PassportContract: 'Genesis',
+    REGISTER_ACCOUNT: 'Register account',
+    SET_ALIAS: 'Nickname',
+    CREATE_MESSAGE: 'Created message',
+    ADOPT_MESSAGE: 'Adopted message',
+    REMOVE_MESSAGE: 'Removed message',
+    LINK_PEER: 'Linked peer',
+    UNLINK_PEER: 'Forgot peer'
+  };
+
+  /** One audit trail entry, opened: its signed frame and what it carries. */
+  const renderFrameDetail = (f: PassportFrameRecord) => {
+    const body = entryBody(f) as Record<string, any> | null;
+    const rows: FabricRow[] = [
+      { label: 'Entry', value: f.type === 'PassportContract' ? 'CONTRACT_PUBLISH (PassportContract)' : `CONTRACT_MESSAGE (${f.type})`, mono: true },
+      { label: 'Frame id', value: f.id, copy: f.id, mono: true },
+      { label: 'Clock', value: String(f.clock) },
+      { label: 'State digest', value: f.digest, copy: f.digest, mono: true }
+    ];
+    if (f.type === 'PassportContract' && body) {
+      rows.push({ label: 'Master key', value: `${body.master?.pubkey || ''} (${body.master?.fingerprint || ''})`, copy: body.master?.pubkey, mono: true });
+      rows.push({ label: 'Default identity', value: `${body.identity?.id || ''} · ${body.identity?.path || ''}`, copy: body.identity?.id, mono: true });
+    }
+    let share: { uri: string; label: string } | null = null;
+    if (f.type === 'SET_ALIAS' && body && body.alias) {
+      share = { uri: String(body.alias.frame), label: 'Nickname' };
+    } else if (f.type === 'CREATE_MESSAGE' && body && body.message) {
+      share = { uri: String(body.message.uri), label: 'Message' };
+    }
+    return (
+      <div style={{ marginTop: '0.75em', cursor: 'default' }} onClick={(e) => e.stopPropagation()}>
+        {renderFabricTable(rows, 'Audit entry')}
+        <Button.Group fluid size="mini" widths={share ? 2 : 1}>
+          <Button type="button" icon="copy outline" content="Copy entry" onClick={() => copyWithNotice(f.uri, 'Entry')} />
+          {share ? (
+            <Button
+              type="button"
+              icon={f.type === 'SET_ALIAS' ? 'share alternate' : 'copy outline'}
+              content={f.type === 'SET_ALIAS' ? 'Copy nickname for peers' : 'Copy message'}
+              onClick={() => copyWithNotice(share!.uri, share!.label)}
+            />
+          ) : null}
+        </Button.Group>
+      </div>
+    );
+  };
+
+  const renderMessagesState = () => {
+    const messages = statechain ? listMessages(statechain) : [];
+    const trail = statechain ? auditTrail(statechain) : [];
+    const digest = statechain ? passportDigest(statechain) : '';
+    return (
+      <Message className="fade-in">
+        <Message.Header>Messages</Message.Header>
+        <Message.Content>
+          <Button.Group widths={2} fluid style={{ margin: '1em 0' }}>
+            <Button
+              color="green"
+              type="button"
+              icon="pencil alternate"
+              content="Create"
+              disabled={!signingIdentity}
+              onClick={() => {
+                const currentIdentity = identities.find(id => id.isCurrent);
+                if (currentIdentity) setSelectedKey(pairKey(currentIdentity));
+                resetMessageForms();
+                setState('sign_message');
+              }}
+            />
+            <Button
+              primary
+              type="button"
+              icon="download"
+              content="Import"
+              onClick={() => {
+                resetMessageForms();
+                setState('verify_message');
+              }}
+            />
+          </Button.Group>
+          <p style={{ margin: '0 0 1em', opacity: 0.85 }}>
+            Your Passport contract keeps every message you create or adopt, and every account and nickname, as signed entries on this device. Nothing here is shared unless you copy it.
+          </p>
+          {clipboardNotice && (
+            <Message size="tiny" positive onDismiss={() => setClipboardNotice(null)}>
+              {clipboardNotice}
+            </Message>
+          )}
+          {statechainProblem && (
+            <Message negative size="small">
+              <p>Your Passport contract did not verify ({statechainProblem}). It is read-only until you restore it.</p>
+            </Message>
+          )}
+          {!passportContractAvailable() ? (
+            <Message warning size="small"><p>The Passport contract needs a newer Fabric core in this build.</p></Message>
+          ) : !masterXprv ? (
+            <Message size="small"><p>Unlock Passport to open your messages.</p></Message>
+          ) : !statechain ? (
+            <Loader active inline="centered" size="small" />
+          ) : (
+            <>
+              {renderFabricTable([
+                { label: 'Contract', value: statechain.contract, copy: statechain.contract, mono: true },
+                { label: 'Entries', value: String(statechain.frames.length) },
+                { label: 'Clock', value: String(statechain.state.clock) },
+                { label: 'State digest', value: digest, copy: digest, mono: true },
+                { label: 'Integrity', value: statechainProblem ? 'Failed' : 'Verified from genesis' }
+              ], 'Passport contract')}
+              <h5 style={{ margin: '1em 0 0.5em' }}>Adopted</h5>
+              {messages.length === 0 ? (
+                <p style={{ textAlign: 'center', opacity: 0.7, margin: '1em 0' }}>
+                  No messages yet. Import one and adopt it.
+                </p>
+              ) : (
+                <List divided relaxed selection aria-label="Adopted messages">
+                  {messages.map((m: StatechainMessageRecord) => {
+                    const open = openMessageId === m.id;
+                    const reread = open ? readFabricMessage(m.uri) : null;
+                    return (
+                      <List.Item
+                        key={m.id}
+                        active={open}
+                        onClick={() => setOpenMessageId(open ? null : m.id)}
+                      >
+                        <List.Icon name={(KIND_ICONS[m.kind] || 'envelope outline') as 'users'} verticalAlign="top" />
+                        <List.Content>
+                          <List.Header style={{ wordBreak: 'break-word' }}>{m.title}</List.Header>
+                          <List.Description style={{ fontSize: '0.8em' }}>
+                            {m.label} · {m.author ? (accountForPubkey(m.author)?.name || truncateMiddle(m.author)) : 'unsigned'} · {formatWhen(m.adoptedAt)}
+                          </List.Description>
+                          {open && reread ? (
+                            <div style={{ marginTop: '0.75em', cursor: 'default' }} onClick={(e) => e.stopPropagation()}>
+                              {reread.ok ? renderMessageKind(classifyRead(reread)) : null}
+                              {renderReadFabricResult(reread)}
+                              <Button.Group fluid size="mini" widths={2}>
+                                <Button
+                                  type="button"
+                                  icon="copy outline"
+                                  content="Copy"
+                                  onClick={() => copyWithNotice(m.uri, 'Message')}
+                                />
+                                <Button
+                                  type="button"
+                                  negative
+                                  basic
+                                  icon="trash alternate outline"
+                                  content="Remove"
+                                  disabled={!!statechainProblem}
+                                  onClick={() => void handleRemoveMessage(m.id)}
+                                />
+                              </Button.Group>
+                            </div>
+                          ) : null}
+                        </List.Content>
+                      </List.Item>
+                    );
+                  })}
+                </List>
+              )}
+              <h5 style={{ margin: '1em 0 0.5em' }}>Audit trail</h5>
+              <List divided relaxed selection aria-label="Audit trail">
+                {trail.map((f: PassportFrameRecord) => {
+                  const open = openFrameId === f.id;
+                  return (
+                    <List.Item key={f.id} active={open} onClick={() => setOpenFrameId(open ? null : f.id)}>
+                      <List.Icon name={(FRAME_ICONS[f.type] || 'file alternate outline') as 'tag'} verticalAlign="top" />
+                      <List.Content>
+                        <List.Header style={{ wordBreak: 'break-word', fontSize: '0.95em' }}>{f.summary}</List.Header>
+                        <List.Description style={{ fontSize: '0.8em' }}>
+                          {FRAME_LABELS[f.type] || f.type} · clock {f.clock} · {formatWhen(f.at)}
+                        </List.Description>
+                        {open ? renderFrameDetail(f) : null}
+                      </List.Content>
+                    </List.Item>
+                  );
+                })}
+              </List>
+            </>
+          )}
+          <Button
+            fluid
+            type="button"
+            content="Go back"
+            style={{ marginTop: '1em' }}
+            onClick={() => {
+              setOpenMessageId(null);
+              setOpenFrameId(null);
+              setClipboardNotice(null);
+              setState('logged_in');
+            }}
+          />
         </Message.Content>
       </Message>
     );
@@ -1434,14 +2244,116 @@ const IdentityManager = () => {
     const vr = verificationResult || '';
     const verifyPositive = /\bvalid\b/i.test(vr) && !/\binvalid\b/i.test(vr) && !/^Verification failed/i.test(vr);
     const verifyNegative = vr.length > 0 && !verifyPositive;
+    const fabric = messageFormat === 'fabric';
 
     return (
       <Message className="fade-in">
-        <Message.Header>Verify message signature</Message.Header>
+        <Message.Header>Import Message</Message.Header>
         <Message.Content>
-          <p style={{ marginBottom: '1em', color: 'rgba(255,255,255,0.85)' }}>
-            Paste the exact message, legacy or bc1 address, or compressed public key (02…/03…), and base64 signature. Address and pubkey checks run locally; RPC is only used for unusual verifier inputs.
+          {renderMessageFormatToggle()}
+          <p style={{ marginBottom: '1em', opacity: 0.85 }}>
+            {fabric
+              ? 'Paste a fabric: message: a group or multi-sig wallet invitation, a mission, or a note. Passport checks who signed it, shows what it is, and lets you adopt it into your Statechain.'
+              : 'Paste the exact message, legacy or bc1 address, or compressed public key (02…/03…), and base64 signature. Address and pubkey checks run locally; RPC is only used for unusual verifier inputs.'}
           </p>
+          {clipboardNotice && (
+            <Message size="tiny" positive onDismiss={() => setClipboardNotice(null)}>
+              {clipboardNotice}
+            </Message>
+          )}
+          {fabric ? (
+            <Form>
+              <Form.Field>
+                <label>Fabric message</label>
+                <TextArea
+                  placeholder="fabric:…"
+                  value={pastedFabricMessage}
+                  onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
+                    const text = e.target.value;
+                    setPastedFabricMessage(text);
+                    // Verify as soon as a whole frame is pasted; otherwise wait for the button.
+                    if (looksLikeFabricMessage(text)) {
+                      const r = readFabricMessage(text, { expectedSigner: expectedFabricSigner });
+                      setReadFabricResult(r.ok ? r : null);
+                    } else {
+                      setReadFabricResult(null);
+                    }
+                  }}
+                  rows={4}
+                  style={{ fontFamily: 'monospace', fontSize: '0.8em' }}
+                />
+              </Form.Field>
+              <Form.Field>
+                <label>Expected signer (optional)</label>
+                <Input
+                  type="text"
+                  placeholder="Public key: 02…/03… or 64 hex"
+                  value={expectedFabricSigner}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setExpectedFabricSigner(v);
+                    if (readFabricResult) handleReadFabricMessage(pastedFabricMessage, v);
+                  }}
+                />
+              </Form.Field>
+              {readFabricResult && readFabricResult.ok && renderMessageKind(classifyRead(readFabricResult))}
+              {readFabricResult && renderReadFabricResult(readFabricResult)}
+              {adoptNotice && (
+                <Message size="small" positive={adoptNotice.ok} negative={!adoptNotice.ok} onDismiss={() => setAdoptNotice(null)}>
+                  <p>{adoptNotice.text}</p>
+                </Message>
+              )}
+              <Button.Group vertical fluid style={{ marginTop: '1em' }}>
+                {readFabricResult && readFabricResult.ok ? (() => {
+                  const kind = classifyRead(readFabricResult);
+                  const already = !!statechain && (() => {
+                    try { return hasMessage(statechain, frameId(readFabricResult.uri)); } catch (_) { return false; }
+                  })();
+                  if (already) {
+                    return (
+                      <Button
+                        color="teal"
+                        type="button"
+                        icon="inbox"
+                        content="In your Statechain: open Messages"
+                        onClick={() => {
+                          try { setOpenMessageId(frameId(readFabricResult.uri)); } catch (_) { setOpenMessageId(null); }
+                          setState('messages');
+                        }}
+                      />
+                    );
+                  }
+                  return (
+                    <Button
+                      color="green"
+                      type="button"
+                      icon="download"
+                      content="Adopt to Statechain"
+                      loading={isAdopting}
+                      disabled={!readFabricResult.verified || !kind || kind.expired || !statechain || isAdopting}
+                      title={!readFabricResult.verified ? 'Only a verified message can be adopted' : (kind && kind.expired ? 'This invitation has expired' : undefined)}
+                      onClick={() => void handleAdoptMessage(readFabricResult)}
+                    />
+                  );
+                })() : null}
+                <Button
+                  primary
+                  type="button"
+                  content="Verify message"
+                  onClick={() => handleReadFabricMessage()}
+                  disabled={!pastedFabricMessage.trim()}
+                />
+                <Button
+                  type="button"
+                  content="Go back"
+                  onClick={() => {
+                    resetMessageForms();
+                    setState('messages');
+                  }}
+                />
+              </Button.Group>
+            </Form>
+          ) : (
           <Form>
             <Form.Field>
               <label>Message</label>
@@ -1493,15 +2405,13 @@ const IdentityManager = () => {
               <Button
                 content="Go back"
                 onClick={() => {
-                  setMessageToVerify('');
-                  setSignatureToVerify('');
-                  setPubkeyToVerify('');
-                  setVerificationResult(null);
-                  setState('logged_in');
+                  resetMessageForms();
+                  setState('messages');
                 }}
               />
             </Button.Group>
           </Form>
+          )}
         </Message.Content>
       </Message>
     );
@@ -1805,8 +2715,83 @@ const IdentityManager = () => {
     </Message>
   );
 
+  /** Every account from this seed; the current one is ticked. Opening one shows its details. */
+  const renderAccountsPanel = () => (
+    <Message style={{ marginBottom: '1em' }} aria-label="Accounts">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Message.Header>Accounts</Message.Header>
+        <Popup
+          inverted
+          size="mini"
+          position="top center"
+          content="Add Account"
+          trigger={(
+            <Button
+              icon="plus"
+              size="mini"
+              compact
+              circular
+              color="green"
+              aria-label="Add Account"
+              onClick={() => {
+                setVaultError(null);
+                setAccountForm(f => ({ ...f, network: signingIdentity ? signingIdentity.network : f.network }));
+                setShowAccountsPanel(false);
+                setState('add_identity');
+              }}
+            />
+          )}
+        />
+      </div>
+      <Message.Content style={{ marginTop: '1em' }}>
+        <p style={{ fontSize: '0.8em', opacity: 0.75 }}>
+          Every account comes from the same seed: its own Fabric identity, wallet, and escrow key. The network changes the keys too.
+        </p>
+        <List divided relaxed size='small'>
+          {identities.map((identity) => (
+            <List.Item
+              key={pairKey(identity)}
+              style={{ cursor: 'pointer' }}
+              onClick={() => handleIdentityClick(identity)}
+            >
+              <List.Icon name={identity.isCurrent ? 'check circle' : 'circle outline'} color={identity.isCurrent ? 'green' : 'grey'} />
+              <List.Content>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5em' }}>
+                  <List.Header style={{ fontSize: '0.9em' }}>
+                    {truncateMiddle(identity.name || `Account ${identity.account}`)}
+                  </List.Header>
+                  <Icon
+                    name='pencil'
+                    link
+                    role='button'
+                    aria-label={`Rename ${identity.name || `Account ${identity.account}`}`}
+                    style={{ opacity: 0.5, transition: 'opacity 0.2s' }}
+                    onClick={(e: React.MouseEvent) => {
+                      e.stopPropagation();
+                      handleEditIdentity(identity);
+                    }}
+                  />
+                  <span style={{ fontSize: '0.75em', opacity: 0.7, marginLeft: 'auto', whiteSpace: 'nowrap' }}>
+                    #{identity.account} · {identity.network}
+                  </span>
+                </div>
+                <List.Description style={{ wordBreak: 'break-all', fontFamily: 'monospace', fontSize: '0.7em' }}>
+                  {truncateMiddle(identity.id)}
+                </List.Description>
+              </List.Content>
+            </List.Item>
+          ))}
+        </List>
+      </Message.Content>
+    </Message>
+  );
+
   const renderIdentityDetail = () => {
     if (!selectedIdentity) return null;
+    // Renaming another account (from the Accounts list) uses the dialog, not this page's title.
+    const editingThis = !!editingIdentity &&
+      editingIdentity.account === selectedIdentity.account &&
+      editingIdentity.network === selectedIdentity.network;
 
     // Start editing if the flag is set
     if (startEditingOnDetail) {
@@ -1817,10 +2802,10 @@ const IdentityManager = () => {
 
     return (
       <div className="fade-in" style={{ width: '100%' }}>
-        <Message info>
-          <Message.Header>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              {editingIdentity ? (
+        <Segment aria-label="Account details">
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '1.1em' }}>
+              {editingThis ? (
                 <Input
                   value={newIdentityName}
                   onChange={(e) => setNewIdentityName(e.target.value)}
@@ -1832,11 +2817,12 @@ const IdentityManager = () => {
                 <span>{truncateMiddle(selectedIdentity.name || 'Unnamed Identity')}</span>
               )}
               <Button.Group>
-                {editingIdentity ? (
+                {editingThis ? (
                   <>
                     <Button
                       icon='check'
                       link
+                      aria-label='Save name'
                       onClick={handleSaveIdentityName}
                       size='small'
                       color='green'
@@ -1844,6 +2830,7 @@ const IdentityManager = () => {
                     <Button
                       icon='close'
                       link
+                      aria-label='Cancel rename'
                       onClick={() => {
                         setEditingIdentity(null);
                         setNewIdentityName('');
@@ -1853,21 +2840,37 @@ const IdentityManager = () => {
                     />
                   </>
                 ) : (
-                  <Button
-                    icon='pencil'
-                    link
-                    onClick={() => {
-                      setEditingIdentity(selectedIdentity);
-                      setNewIdentityName(selectedIdentity.name || '');
-                    }}
-                    size='small'
-                  />
+                  <>
+                    <Button
+                      icon='pencil'
+                      basic
+                      aria-label='Rename account'
+                      title='Rename account'
+                      onClick={() => {
+                        setEditingIdentity(selectedIdentity);
+                        setNewIdentityName(selectedIdentity.name || '');
+                      }}
+                      size='small'
+                    />
+                    <Button
+                      icon='users'
+                      basic
+                      toggle
+                      active={showAccountsPanel}
+                      aria-label='Accounts'
+                      aria-pressed={showAccountsPanel}
+                      title='Accounts'
+                      onClick={() => setShowAccountsPanel(v => !v)}
+                      size='small'
+                    />
+                  </>
                 )}
               </Button.Group>
             </div>
-          </Message.Header>
-          <Message.Content style={{ marginTop: '1em' }}>
-            <Segment style={{ padding: '1em' }}>
+          </div>
+          <div style={{ marginTop: '1em' }}>
+            {showAccountsPanel && renderAccountsPanel()}
+            <div style={{ padding: '0.25em 0' }}>
               <div style={{ marginBottom: '1em' }}>
                 <h5 style={{ marginBottom: '0.5em' }}>Balance</h5>
                 <div style={{
@@ -1923,7 +2926,7 @@ const IdentityManager = () => {
                   </div>
                 </div>
               ))}
-            </Segment>
+            </div>
             {vaultError && (
               <Message negative size="small" onDismiss={() => setVaultError(null)}>
                 <p>{vaultError}</p>
@@ -1946,17 +2949,15 @@ const IdentityManager = () => {
                 size='small'
               />
             </Button.Group>
-          </Message.Content>
-        </Message>
+          </div>
+        </Segment>
       </div>
     );
   };
 
   const openWalletPage = (view: WalletSubView = null) => {
     setWalletView(view);
-    setSendError(null);
     setFaucetMsg(null);
-    if (view === 'receive') deriveCurrentReceiveAddr();
     if (view === 'history') void refreshWalletTxs();
     void refreshWalletBalance();
     setState('wallet');
@@ -2003,22 +3004,14 @@ const IdentityManager = () => {
       color?: string;
     }> = [
       {
-        key: 'receive',
-        icon: 'qrcode',
-        tip: 'Receive',
-        onClick: () => openWalletPage('receive')
-      },
-      {
-        key: 'send',
-        icon: 'send',
-        tip: 'Send',
-        onClick: () => openWalletPage('send')
-      },
-      {
-        key: 'history',
-        icon: 'list',
-        tip: 'Transaction history',
-        onClick: () => openWalletPage('history')
+        key: 'network',
+        icon: 'sitemap',
+        tip: peerOk ? 'Network (connected)' : 'Network',
+        color: peerOk ? '#21ba45' : undefined,
+        onClick: () => {
+          void refreshArcNotifications();
+          setState('peers');
+        }
       },
       ...(faucetNetwork ? [{
         key: 'faucet',
@@ -2027,30 +3020,20 @@ const IdentityManager = () => {
         onClick: () => openWalletPage(null)
       }] : []),
       {
-        key: 'wallet',
-        icon: 'bitcoin',
+        key: 'settings',
+        icon: 'setting',
+        tip: 'Settings',
+        onClick: () => setState('settings')
+      },
+      {
+        key: 'history',
+        icon: 'list',
+        // Opens the wallet, so it also carries the federation items waiting for an answer.
         tip: federationsPending
-          ? `Wallet · ${federationsPending} federation item${federationsPending === 1 ? '' : 's'} to answer`
-          : 'Wallet (balance, federations)',
+          ? `Transaction history · ${federationsPending} federation item${federationsPending === 1 ? '' : 's'} to answer`
+          : 'Transaction history',
         badge: federationsPending || undefined,
-        color: '#f7931a',
-        onClick: () => openWalletPage(null)
-      },
-      {
-        key: 'peers',
-        icon: 'sitemap',
-        tip: peerOk ? 'Peers & node (connected)' : 'Peers & Fabric node',
-        color: peerOk ? '#21ba45' : undefined,
-        onClick: () => {
-          void refreshArcNotifications();
-          setState('peers');
-        }
-      },
-      {
-        key: 'refresh',
-        icon: 'refresh',
-        tip: 'Refresh balance',
-        onClick: () => { void refreshWalletBalance(); void refreshWalletTxs(); }
+        onClick: () => openWalletPage('history')
       }
     ];
     return (
@@ -2183,20 +3166,11 @@ const IdentityManager = () => {
               Connect to a Fabric node to see your balance.
             </p>
           )}
-          <Button.Group size="small" fluid style={{ marginTop: '0.5em' }}>
-            <Button
-              inverted
-              color={walletView === 'receive' ? 'blue' : 'grey'}
-              style={walletTabButtonStyle}
-              onClick={() => {
-                if (walletView === 'receive') {
-                  setWalletView(null);
-                } else {
-                  setWalletView('receive');
-                  deriveCurrentReceiveAddr();
-                }
-              }}
-            >
+          <Button.Group size="small" fluid widths={3} style={{ marginTop: '0.5em' }}>
+            <Button primary style={walletTabButtonStyle} onClick={() => setState('send')}>
+              <Icon name="send" /> Send
+            </Button>
+            <Button color="green" style={walletTabButtonStyle} onClick={() => setState('receive')}>
               <Icon name="qrcode" /> Receive
             </Button>
             <Button
@@ -2214,56 +3188,7 @@ const IdentityManager = () => {
             >
               <Icon name="list" /> History
             </Button>
-            <Button
-              inverted
-              color={walletView === 'send' ? 'blue' : 'grey'}
-              style={walletTabButtonStyle}
-              onClick={() => { setWalletView(walletView === 'send' ? null : 'send'); setSendError(null); }}
-            >
-              <Icon name="send" /> Send
-            </Button>
           </Button.Group>
-
-          {walletView === 'receive' && (
-            <div style={{ marginTop: '0.75em' }}>
-              {receiveAddr ? (
-                <>
-                  <p style={{ color: 'rgba(255,255,255,0.7)', fontSize: '0.85em', marginBottom: '0.35em' }}>
-                    Receive address (SegWit, BIP84, index {receiveAddrIdx}):
-                  </p>
-                  <Segment inverted style={{ ...darkPanelStyle, wordBreak: 'break-all', fontFamily: 'monospace', fontSize: '0.88em', padding: '0.75em', background: '#1f2022' }}>
-                    {receiveAddr}
-                  </Segment>
-                  <Button.Group size="mini" fluid>
-                    <Button
-                      inverted
-                      color="grey"
-                      onClick={() => {
-                        try {
-                          void navigator.clipboard.writeText(receiveAddr);
-                        } catch (err: unknown) {
-                          swallowNonFatal('identity-copy-receive-addr', err);
-                        }
-                      }}
-                    >
-                      <Icon name="copy" /> Copy
-                    </Button>
-                    <Button
-                      inverted
-                      color="grey"
-                      onClick={() => { setReceiveAddrIdx(i => i + 1); }}
-                    >
-                      <Icon name="arrow right" /> Next address
-                    </Button>
-                  </Button.Group>
-                </>
-              ) : (
-                <p style={{ color: 'rgba(255,255,255,0.45)', fontSize: '0.85em' }}>
-                  Could not derive an address for this account.
-                </p>
-              )}
-            </div>
-          )}
 
           {walletView === 'history' && (
             <div style={{ marginTop: '0.75em' }}>
@@ -2295,43 +3220,6 @@ const IdentityManager = () => {
                   ))}
                 </List>
               )}
-            </div>
-          )}
-
-          {walletView === 'send' && (
-            <div style={{ marginTop: '0.75em' }}>
-              <Form inverted>
-                <Form.Field>
-                  <label style={{ color: 'rgba(255,255,255,0.7)', fontSize: '0.85em' }}>Recipient address</label>
-                  <Input
-                    placeholder="bc1q… or bcrt1…"
-                    value={sendAddr}
-                    onChange={e => setSendAddr(e.target.value)}
-                    fluid
-                    size="small"
-                  />
-                </Form.Field>
-                <Form.Field>
-                  <label style={{ color: 'rgba(255,255,255,0.7)', fontSize: '0.85em' }}>Amount (sats)</label>
-                  <Input
-                    type="number"
-                    min={1}
-                    placeholder="1000"
-                    value={sendAmountSats}
-                    onChange={e => setSendAmountSats(e.target.value)}
-                    fluid
-                    size="small"
-                  />
-                </Form.Field>
-                {sendError ? (
-                  <Message negative size="small" onDismiss={() => setSendError(null)}>
-                    <p style={{ margin: 0 }}>{sendError}</p>
-                  </Message>
-                ) : null}
-                <p style={{ fontSize: '0.78em', color: 'rgba(255,255,255,0.45)', margin: '0.5em 0' }}>
-                  Sends via the active Fabric node&apos;s Bitcoin service (Hub wallet). Transaction signing with local keys (PSBT) is planned.
-                </p>
-              </Form>
             </div>
           )}
 
@@ -2439,6 +3327,40 @@ const IdentityManager = () => {
     );
   };
 
+  /** Send and Receive: their own screens, signed and derived in Passport. */
+  const renderPaymentPage = (which: 'send' | 'receive') => {
+    const account = identities.find(id => id.isCurrent) || null;
+    const nodeProblem = walletNetworkMismatch && account
+      ? `The active Fabric node runs ${hubNetwork}, but this account is on ${account.network}.`
+      : (btcStatus && !btcStatus.available ? 'The active Fabric node has no Bitcoin service.' : null);
+    const common = {
+      account,
+      hubBase: getActiveFabricBase(),
+      nodeProblem,
+      httpOpts: { xpubQueryToken: settings.xpubQueryToken },
+      onCopy: copyWithNotice,
+      onBack: () => { setClipboardNotice(null); setState('logged_in'); }
+    };
+    return (
+      <>
+        {clipboardNotice && (
+          <Message size="tiny" positive onDismiss={() => setClipboardNotice(null)}>
+            {clipboardNotice}
+          </Message>
+        )}
+        {which === 'send' ? (
+          <BitcoinSendPage
+            {...common}
+            master={masterXprv}
+            onSent={() => { void refreshWalletBalance(); void refreshWalletTxs(); }}
+          />
+        ) : (
+          <BitcoinReceivePage {...common} unlocked={!!masterXprv} onIndexChange={setReceiveAddrIdx} />
+        )}
+      </>
+    );
+  };
+
   const renderPeersPage = () => {
     const otherArc = arcNotifications;
 
@@ -2455,7 +3377,7 @@ const IdentityManager = () => {
             color="grey"
             loading={arcNotificationsBusy}
             disabled={arcNotificationsBusy}
-            onClick={() => void refreshArcNotifications()}
+            onClick={() => { void refreshArcNotifications(); setPeersReload((n) => n + 1); }}
           >
             Refresh
           </Button>
@@ -2488,17 +3410,58 @@ const IdentityManager = () => {
             size="small"
             loading={nodeSigninBusy}
             disabled={nodeSigninBusy}
-            onClick={() => void handleNodeSignin()}
+            onClick={() => setConfirmRegister(true)}
           >
             <Icon name="sign-in" />
             Connect &amp; register
           </Button>
           <p style={{ fontSize: '0.8em', color: 'rgba(255,255,255,0.55)', marginTop: '0.5em', marginBottom: 0 }}>
-            Connects to your active Fabric node, verifies its identity, and registers this wallet for notifications
-            (group invitations, group proposals, chat).
-            Manage hub URLs under Settings.
+            Registers this account&rsquo;s identity key with your Fabric Relay ({activeHubBase || 'none set'}), so it can
+            send you group invitations, proposals, and chat. Choose the relay under Settings → Fabric.
           </p>
         </Segment>
+
+        <Segment inverted style={{ marginTop: '1em', ...darkPanelStyle }}>
+          <h4 style={{ margin: '0 0 0.5em', color: 'white', fontSize: '0.95em' }}>
+            <Icon name="linkify" style={{ marginRight: '0.35em' }} />
+            Linked peers
+          </h4>
+          <PeersPanel
+            master={masterXprv}
+            relay={activeHubBase}
+            reload={peersReload}
+            onCopy={copyWithNotice}
+            onForgotten={(entry, title) => {
+              const master = masterXprv;
+              if (!master) return;
+              void updateStatechain((chain) => unlinkPeer(chain, master, entry.id, title))
+                .catch((err: unknown) => swallowNonFatal('passport-contract-unlink-peer', err));
+            }}
+          />
+        </Segment>
+
+        <Modal open={confirmRegister} size="tiny" aria-label="Register with relay" onClose={() => setConfirmRegister(false)}>
+          <Modal.Header>Register with {(() => { try { return activeHubBase ? new URL(activeHubBase).host : 'your relay'; } catch { return 'your relay'; } })()}?</Modal.Header>
+          <Modal.Content>
+            <p>
+              Passport will send this account&rsquo;s <strong>main identity key</strong>
+              {vaultCurrent ? ` (${vaultCurrent.label || `Account ${vaultCurrent.account}`}, ${vaultCurrent.network})` : ''} to the
+              relay so it can deliver invitations and chat to you.
+            </p>
+            <p>
+              The relay can then tell that every site or peer you show this key to is you, and it sees your IP
+              address. The registration is listed under Linked peers.
+            </p>
+          </Modal.Content>
+          <Modal.Actions>
+            <Button onClick={() => setConfirmRegister(false)} content="Cancel" />
+            <Button
+              primary
+              onClick={() => { setConfirmRegister(false); void handleNodeSignin(); }}
+              content="Register"
+            />
+          </Modal.Actions>
+        </Modal>
 
         {federationsPending > 0 ? (
           <Message info size="small" style={{ marginTop: '1em' }}>
@@ -2592,13 +3555,17 @@ const IdentityManager = () => {
         aria-labelledby="passport-unlock-title"
       >
         <style>{`
-          html.passport-locked,
-          html.passport-locked body {
-            overflow: hidden !important;
+          /*
+           * The lock screen replaces the app rather than covering it, so the
+           * popup takes the lock screen's own height (a fixed overlay adds
+           * none and was squeezed into the height of the screen below).
+           */
+          html.passport-locked #fabric-root {
+            display: none !important;
           }
           #passport-unlock-screen {
-            position: fixed;
-            inset: 0;
+            position: relative;
+            min-height: 100vh;
             z-index: 20000;
             box-sizing: border-box;
             display: flex;
@@ -2608,6 +3575,12 @@ const IdentityManager = () => {
             background: #1b1c1d;
             color: #fff;
             overflow: auto;
+          }
+          @media (max-width: 519px) {
+            /* In the popup, the lock screen is as tall as its panel. */
+            #passport-unlock-screen {
+              min-height: 0;
+            }
           }
           #passport-unlock-screen .passport-unlock-panel {
             width: 100%;
@@ -2741,6 +3714,7 @@ const IdentityManager = () => {
     <div className="fade-in" style={{ width: '100%' }}>
       {current && (
         <Segment
+          aria-label="Current account"
           style={{
             cursor: 'pointer',
             position: 'relative'
@@ -2818,86 +3792,30 @@ const IdentityManager = () => {
         </Message>
       )}
 
-      <Message style={{ marginTop: '1em' }}>
-        <Message.Header>Accounts</Message.Header>
-        <Message.Content style={{ marginTop: '1em' }}>
-          <p style={{ fontSize: '0.8em', opacity: 0.75 }}>
-            Every account comes from the same seed: its own Fabric identity, wallet, and escrow key. The network changes the keys too.
-          </p>
-          <List divided relaxed size='small'>
-            {identities.map((identity) => (
-              <List.Item
-                key={pairKey(identity)}
-                style={{ cursor: 'pointer' }}
-                onClick={() => handleIdentityClick(identity)}
-              >
-                <List.Icon name={identity.isCurrent ? 'check circle' : 'circle outline'} color={identity.isCurrent ? 'green' : 'grey'} />
-                <List.Content>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5em' }}>
-                    <List.Header style={{ fontSize: '0.9em' }}>
-                      {truncateMiddle(identity.name || `Account ${identity.account}`)}
-                    </List.Header>
-                    <Icon
-                      name='pencil'
-                      link
-                      style={{ opacity: 0.5, transition: 'opacity 0.2s' }}
-                      onClick={(e: React.MouseEvent) => {
-                        e.stopPropagation();
-                        handleEditIdentity(identity);
-                      }}
-                    />
-                    <span style={{ fontSize: '0.75em', opacity: 0.7 }}>
-                      #{identity.account} · {identity.network}
-                    </span>
-                  </div>
-                  <List.Description style={{ wordBreak: 'break-all', fontFamily: 'monospace', fontSize: '0.7em' }}>
-                    {truncateMiddle(identity.id)}
-                  </List.Description>
-                </List.Content>
-              </List.Item>
-            ))}
-          </List>
-        </Message.Content>
-      </Message>
-
-      <Button.Group vertical fluid style={{ marginTop: '1em' }}>
+      <Button
+        fluid
+        icon='inbox'
+        style={{ marginTop: '1em' }}
+        content={statechain && listMessages(statechain).length ? `Messages (${listMessages(statechain).length})` : 'Messages'}
+        onClick={() => {
+          setOpenMessageId(null);
+          setOpenFrameId(null);
+          setClipboardNotice(null);
+          setState('messages');
+        }}
+      />
+      <Button.Group widths={2} fluid style={{ marginTop: '0.5em' }}>
+        <Button
+          primary
+          icon='send'
+          content='Send'
+          onClick={() => setState('send')}
+        />
         <Button
           color='green'
-          content='Add Account'
-          onClick={() => {
-            setVaultError(null);
-            setAccountForm(f => ({ ...f, network: current ? current.network : f.network }));
-            setState('add_identity');
-          }}
-        />
-        <Button
-          primary
-          content='Sign Message'
-          onClick={() => {
-            const currentIdentity = identities.find(id => id.isCurrent);
-            if (currentIdentity) {
-              setSelectedKey(pairKey(currentIdentity));
-              setVerificationResult(null);
-              setMessageToSign('');
-              setSignature(null);
-              setShowSignature(false);
-              setSignUnlockPassword('');
-              setSignUnlockError(null);
-              setClipboardNotice(null);
-              setState('sign_message');
-            }
-          }}
-        />
-        <Button
-          primary
-          content='Verify Message'
-          onClick={() => {
-            setVerificationResult(null);
-            setMessageToVerify('');
-            setSignatureToVerify('');
-            setPubkeyToVerify('');
-            setState('verify_message');
-          }}
+          icon='qrcode'
+          content='Receive'
+          onClick={() => setState('receive')}
         />
       </Button.Group>
     </div>
@@ -3202,6 +4120,15 @@ const IdentityManager = () => {
       onXpubQueryToken={(token) => handleSettingsChange('xpubQueryToken', token)}
       fabricNodes={settings.fabricNodes}
       onFabricNodes={(fabricNodes) => handleSettingsChange('fabricNodes', fabricNodes)}
+      developerMode={settings.developerMode}
+      onDeveloperMode={(on) => setSettings(prev => ({
+        ...prev,
+        developerMode: on,
+        fabricNodes: normalizeRelayNodes(prev.fabricNodes, on)
+      }))}
+      shareAlias={settings.shareAlias}
+      onShareAlias={(share) => handleSettingsChange('shareAlias', share)}
+      alias={defaultAlias}
       pairingHubs={pairingHubs}
       signersDisabled={!signingIdentity?.privateKeyHex}
       canExport={!!vault}
@@ -3247,6 +4174,11 @@ const IdentityManager = () => {
         return renderSignMessageState();
       case 'settings':
         return renderSettings();
+      case 'messages':
+        return renderMessagesState();
+      case 'send':
+      case 'receive':
+        return renderPaymentPage(state);
       case 'verify_message':
         return renderVerifyMessageState();
       default:
@@ -3319,7 +4251,7 @@ const IdentityManager = () => {
     if (!base) {
       setFaucetMsg({
         type: 'err',
-        text: 'No active Fabric node. Open Settings → Fabric Nodes and activate your remote authority (Hub URL).'
+        text: 'No Fabric Relay is set. Choose one in Settings → Fabric.'
       });
       return;
     }
@@ -3350,13 +4282,6 @@ const IdentityManager = () => {
       setFaucetLoading(false);
     }
   }, [getActiveFabricBase, faucetAddr, faucetAmountSats, refreshWalletBalance]);
-
-  const deriveCurrentReceiveAddr = useCallback(() => {
-    const cur = identities.find(id => id.isCurrent);
-    if (!masterXprv || !cur || !cur.wallet?.segwit?.xpub) { setReceiveAddr(null); return; }
-    const addr = deriveReceiveAddress(cur.wallet.segwit.xpub, cur.network, receiveAddrIdx);
-    setReceiveAddr(addr);
-  }, [identities, receiveAddrIdx, masterXprv]);
 
   const faucetAutoAddrRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3411,8 +4336,8 @@ const IdentityManager = () => {
   }, []);
 
   useEffect(() => {
-    if ((state === 'logged_in' || state === 'wallet' || state === 'peers') && identities.some(id => id.isCurrent)) {
-      if (state === 'logged_in' || state === 'wallet') {
+    if ((state === 'logged_in' || state === 'wallet' || state === 'peers' || state === 'identity_detail') && identities.some(id => id.isCurrent)) {
+      if (state === 'logged_in' || state === 'wallet' || state === 'identity_detail') {
         refreshWalletBalance();
       }
       void refreshArcNotifications();
@@ -3424,14 +4349,10 @@ const IdentityManager = () => {
     setWalletTxs([]);
   }, [currentIdentityId]);
 
-  useEffect(() => {
-    if (walletView === 'receive') deriveCurrentReceiveAddr();
-  }, [receiveAddrIdx, deriveCurrentReceiveAddr, walletView]);
-
   const handleNodeSignin = async () => {
     const activeNode = settings.fabricNodes.find(n => n.isActive);
     if (!activeNode) {
-      setNodeSigninResult({ ok: false, error: 'No active Fabric node configured. Open Settings → Fabric Nodes and activate one.' });
+      setNodeSigninResult({ ok: false, error: 'No Fabric Relay is set. Choose one in Settings → Fabric.' });
       return;
     }
     setNodeSigninBusy(true);
@@ -3463,6 +4384,12 @@ const IdentityManager = () => {
       } catch (err: unknown) {
         swallowNonFatal('identity-trusted-origin-message', err);
       }
+      if (currentIdentity && currentIdentity.publicKeyHex && masterXprv && vaultCurrent) {
+        const as = { account: vaultCurrent.account, network: vaultCurrent.network, identity: 'main' as const, pubkey: currentIdentity.publicKeyHex };
+        await rememberRegistration(masterXprv, new URL(`${base}/`).origin, r?.fabricPeerId || null, as)
+          .catch((err: unknown) => swallowNonFatal('node-registration-record', err));
+        recordPeerLink({ key: r?.fabricPeerId || null, kind: 'relay', origin: new URL(`${base}/`).origin, ...as, label: new URL(`${base}/`).host });
+      }
       if (currentIdentity && currentIdentity.publicKeyHex) {
         await fetch(`${base}/services/rpc`, {
           method: 'POST',
@@ -3485,14 +4412,13 @@ const IdentityManager = () => {
   return (
     <div style={{
       width: '100%',
-      minWidth: '400px',
-      height: '100%'
+      minHeight: '100%'
     }}>
       <div style={{
         backgroundColor: '#1b1c1d',
         padding: '1em',
-        minWidth: '400px',
-        height: '100%'
+        boxSizing: 'border-box',
+        minHeight: '100%'
       }}>
         {renderView()}
         {renderUnlockScreen()}
@@ -3502,24 +4428,6 @@ const IdentityManager = () => {
           width: '100%'
         }}>
           {false && renderDebugInfo()}
-          {state === 'logged_in' && (
-            <Button.Group vertical fluid>
-              <Button
-                inverted
-                color='grey'
-                content='Settings'
-                onClick={() => setState('settings')}
-              />
-              <Button
-                inverted
-                color='grey'
-                content='Logout'
-                onClick={() => openEraseConfirm('logout')}
-                loading={isLoggingOut}
-                disabled={isLoggingOut}
-              />
-            </Button.Group>
-          )}
         </div>
       </div>
 
@@ -3564,7 +4472,12 @@ const IdentityManager = () => {
         </Modal.Actions>
       </Modal>
 
-      {editingIdentity && !showUnlockModal && (
+      {editingIdentity && !showUnlockModal && !(
+        // The detail page renames its own account inline.
+        state === 'identity_detail' && selectedIdentity &&
+        selectedIdentity.account === editingIdentity.account &&
+        selectedIdentity.network === editingIdentity.network
+      ) && (
         <Modal open={true} onClose={() => setEditingIdentity(null)}>
           <Modal.Header>Rename Account</Modal.Header>
           <Modal.Content>
@@ -3595,6 +4508,7 @@ const IdentityManager = () => {
           networks={ACCOUNT_NETWORKS}
           needsUnlock={locked}
           onUnlock={(lockPwd) => unlockPassport(lockPwd)}
+          onLinked={recordPeerLink}
         />
       ) : null}
       {!showUnlockModal ? <DelegationRequestPrompt hubBase={activeHubBase} cosignerHex={cosignerHex} /> : null}

@@ -12,12 +12,16 @@ import {
 } from '../fabric/fabricWebRTCPeering';
 import { tryParseNotifiableFabricFrame } from '../fabric/fabricWireNotify';
 import { swallowNonFatal } from '../utils/nonFatal';
+import { PassportMeshPeer, type LocalContractSummary, type PassportMeshPeerStatus } from '../fabric/passportMeshPeer';
 
 type MeshToBgMessage =
   | { type: 'MESH_READY' }
   | { type: 'MESH_SIGNALING'; event: 'open' | 'close' | 'error' | 'message'; hubAddress: string; detail?: string }
   | { type: 'MESH_PEER'; event: 'connected' | 'disconnected'; peerId: string; hubAddress: string }
-  | { type: 'FABRIC_NODE_MESSAGE'; nodeAddress: string; messageType: string; payload: Record<string, unknown>; author: string | null };
+  | { type: 'FABRIC_NODE_MESSAGE'; nodeAddress: string; messageType: string; payload: Record<string, unknown>; author: string | null }
+  | { type: 'MESH_STATUS'; status: MeshStatus };
+
+export type MeshStatus = PassportMeshPeerStatus & { peerId: string | null; hubAddress: string | null; open: number };
 
 function notifyBg (msg: MeshToBgMessage): void {
   try {
@@ -49,6 +53,29 @@ interface PeerEntry {
 
 const peers = new Map<string, PeerEntry>();
 const MAX_MESH_PEERS = 5;
+
+/** Passport's Fabric peer: the local contract's view of this mesh. */
+const localPeer = new PassportMeshPeer();
+
+function openChannels (): number {
+  let n = 0;
+  for (const [, entry] of peers) if (entry.dc && entry.dc.readyState === 'open') n += 1;
+  return n;
+}
+
+function pushStatus (): void {
+  notifyBg({ type: 'MESH_STATUS', status: meshStatus() });
+}
+
+function sendFrames (dc: RTCDataChannel, frames: Uint8Array[]): void {
+  for (const frame of frames) {
+    try {
+      dc.send(new Uint8Array(frame));
+    } catch (err: unknown) {
+      swallowNonFatal('mesh-peer-send', err);
+    }
+  }
+}
 
 function newPeerId (): string {
   const bytes = new Uint8Array(16);
@@ -169,6 +196,8 @@ function attachDataChannel (peerId: string, dc: RTCDataChannel, entry: PeerEntry
   entry.dc = dc;
   dc.binaryType = 'arraybuffer';
   dc.onopen = () => {
+    sendFrames(dc, localPeer.connect(peerId));
+    pushStatus();
     notifyBg({
       type: 'MESH_PEER',
       event: 'connected',
@@ -177,6 +206,8 @@ function attachDataChannel (peerId: string, dc: RTCDataChannel, entry: PeerEntry
     });
   };
   dc.onclose = () => {
+    localPeer.disconnect(peerId);
+    pushStatus();
     notifyBg({
       type: 'MESH_PEER',
       event: 'disconnected',
@@ -193,6 +224,7 @@ function attachDataChannel (peerId: string, dc: RTCDataChannel, entry: PeerEntry
           : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         const b64 = bufferToBase64(u8);
         if (!markFrameSeen(b64)) return;
+        if (localPeer.receive(peerId, u8).kind === 'alias') pushStatus();
         // Prefer CONTRACT_MESSAGE / fabric-message fan-out to Hub → Fabric TCP.
         relayFromWebRTC('fabric-message', b64);
         const parsed = tryParseNotifiableFabricFrame(data);
@@ -424,6 +456,22 @@ export function stopMeshSignaling (): void {
     }
   }
   peers.clear();
+  for (const peer of localPeer.status().peers) localPeer.disconnect(peer.peerId);
+  pushStatus();
+}
+
+/**
+ * Hands the peer the local contract summary (or clears it). When sharing
+ * just turned on, the alias frame goes to peers that are already connected.
+ */
+export function meshSetLocalContract (summary: LocalContractSummary | null): void {
+  const frames = localPeer.setLocalContract(summary);
+  if (frames.length) {
+    for (const [, entry] of peers) {
+      if (entry.dc && entry.dc.readyState === 'open') sendFrames(entry.dc, frames);
+    }
+  }
+  pushStatus();
 }
 
 export function startMeshSignaling (hubAddress: string): void {
@@ -534,10 +582,11 @@ export function meshPublishInventoryRequest (body: { offerBtc?: boolean; merkleR
   }
 }
 
-export function meshStatus (): { peerId: string | null; peers: number; hubAddress: string | null } {
+export function meshStatus (): MeshStatus {
   return {
+    ...localPeer.status(),
     peerId: localPeerId,
-    peers: peers.size,
-    hubAddress: hubAddressActive
+    hubAddress: hubAddressActive,
+    open: openChannels()
   };
 }

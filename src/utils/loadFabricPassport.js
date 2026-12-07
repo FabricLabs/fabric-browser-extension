@@ -22,6 +22,14 @@ function coreRoots () {
   return roots;
 }
 
+/** `Chain.sidechain` (the Statechain document helpers) when this core has them. */
+function loadStatechain (root) {
+  const file = path.join(root, 'types', 'chain.js');
+  if (!fs.existsSync(file)) return null;
+  const Chain = require(file);
+  return Chain && Chain.sidechain && typeof Chain.sidechain.applyPatchesToState === 'function' ? Chain.sidechain : null;
+}
+
 function loadFabricPassport () {
   for (const root of coreRoots()) {
     const file = path.join(root, 'types', 'passport.js');
@@ -38,10 +46,12 @@ function loadFabricPassport () {
       identitySchnorr: require(schnorrFile),
       Key,
       Message,
-      fabricUri: messageFabricUri(Message)
+      Actor: require(path.join(root, 'types', 'actor.js')),
+      fabricUri: messageFabricUri(Message),
+      statechain: loadStatechain(root)
     };
   }
-  return { passport: null, accountKeys: null, identitySchnorr: null, Key: null, Message: null, fabricUri: null };
+  return { passport: null, accountKeys: null, identitySchnorr: null, Key: null, Message: null, Actor: null, fabricUri: null, statechain: null };
 }
 
 module.exports = loadFabricPassport();

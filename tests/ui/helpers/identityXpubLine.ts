@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 import { expect } from '@playwright/test';
 
 export async function openFirstIdentityInList (page: Page): Promise<void> {
-  await page.locator('.message').filter({ has: page.locator('.header', { hasText: /^Accounts$/ }) }).locator('.content .item').first().click();
+  await page.getByLabel('Current account').click({ position: { x: 12, y: 12 } });
   await expect(page.getByRole('heading', { name: /^Wallet xpub \(SegWit/i })).toBeVisible({ timeout: 20000 });
 }
 

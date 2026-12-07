@@ -23,7 +23,7 @@ export async function loginWithTestMnemonic (
   await openExtensionPopup(page, extensionId);
   await expect(page.getByText('@fabric/passport')).toBeVisible({ timeout: 20000 });
   try {
-    await page.getByText('Accounts', { exact: true }).waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' }).waitFor({ state: 'visible', timeout: 3000 });
     return;
   } catch (err: unknown) {
     void err;
@@ -39,5 +39,5 @@ export async function loginWithTestMnemonic (
   await secrets.nth(1).fill(lockPassword);
   await secrets.nth(2).fill(lockPassword);
   await page.getByRole('button', { name: /^Import$/ }).click();
-  await expect(page.getByRole('button', { name: /^Add Account$/ })).toBeVisible({ timeout: 45000 });
+  await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible({ timeout: 45000 });
 }

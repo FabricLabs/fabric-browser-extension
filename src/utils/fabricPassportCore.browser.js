@@ -11,5 +11,7 @@ module.exports = {
   identitySchnorr: require('fabric-passport-core/functions/fabricIdentitySchnorr'),
   Key,
   Message,
-  fabricUri: messageFabricUri(Message)
+  Actor: require('fabric-passport-core/types/actor'),
+  fabricUri: messageFabricUri(Message),
+  statechain: require('fabric-passport-core/types/chain').sidechain || null
 };

@@ -1,7 +1,7 @@
 'use strict';
 
 import { test, expect } from './extension.fixtures';
-import { ensureHarnessFabricNodeActive, fabricNodeListRowRe } from './helpers/fabricNodeSettings';
+import { ensureHarnessFabricNodeActive, harnessPort } from './helpers/fabricNodeSettings';
 import { TEST_LOCK_PASSWORD } from './constants';
 import { loginWithTestMnemonic } from './helpers/popupAuth';
 
@@ -11,68 +11,101 @@ test.describe('@fabric/passport logged-in UX', () => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Wallet/ })).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Peers & / })).toBeVisible();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Transaction history/ })).toBeVisible();
+      // No Bitcoin (Wallet) shortcut on the card any more.
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' }).getByRole('button', { name: /^Wallet/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^Network/ })).toBeVisible();
       await expect(page.getByRole('button', { name: /^Settings$/ })).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Logout$/ })).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Add Account$/ })).toBeVisible();
-      await expect(page.getByRole('button', { name: /Sign Message/i })).toBeVisible();
-      await expect(page.getByRole('button', { name: /Verify Message/i })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Logout$/ })).toHaveCount(0);
+      const shortcuts = page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' }).getByRole('button');
+      await expect(shortcuts.first()).toHaveAccessibleName(/^Network/);
+      await expect(shortcuts.last()).toHaveAccessibleName('Transaction history');
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' }).getByRole('button', { name: /^(Send|Receive)$/ })).toHaveCount(0);
+      // Accounts live on the account detail page now, not on home.
+      await expect(page.getByRole('button', { name: /^Add Account$/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^Send$/ })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Receive$/ })).toBeVisible();
+      // Create and Import live in Messages now.
+      await expect(page.getByRole('button', { name: /^Messages/ })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Create$/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^Import$/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /Refresh balance/i })).toHaveCount(0);
     } finally {
       await page.close();
     }
   });
 
-  test('Verify Message screen and return to dashboard', async ({ context, extensionId }) => {
+  test('Import Message screen (Fabric + Bitcoin) and return to dashboard', async ({ context, extensionId }) => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
-      await page.getByRole('button', { name: /Verify Message/i }).click();
-      await expect(page.getByText('Verify message signature')).toBeVisible();
+      await page.getByRole('button', { name: /^Messages/ }).click();
+      await page.getByRole('button', { name: /^Import$/ }).click();
+      await expect(page.locator('.message .header').filter({ hasText: /^Import Message$/ })).toBeVisible();
+      await expect(page.getByPlaceholder('fabric:…')).toBeVisible();
+      await page.getByRole('button', { name: /^Bitcoin signed message$/ }).click();
       await expect(page.getByPlaceholder(/Exact signed message/i)).toBeVisible();
       await page.getByRole('button', { name: /^Go back$/i }).click();
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
+      await expect(page.locator('.message .header').filter({ hasText: /^Messages$/ })).toBeVisible();
+      await page.getByRole('button', { name: /^Go back$/i }).click();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
     } finally {
       await page.close();
     }
   });
 
-  test('Sign Message screen shows unlock or message field', async ({ context, extensionId }) => {
+  test('Create Message makes a fabric: message that Import Message opens', async ({ context, extensionId }) => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
-      await page.getByRole('button', { name: /Sign Message/i }).click();
-      await expect(page.locator('.message .header').filter({ hasText: /^Sign Message$/ })).toBeVisible();
-      const unlock = page.getByRole('button', { name: /Unlock signing/i });
-      const messageBox = page.getByPlaceholder(/Enter the exact message/i);
-      await expect(unlock.or(messageBox)).toBeVisible({ timeout: 15000 });
+      await page.getByRole('button', { name: /^Messages/ }).click();
+      await page.getByRole('button', { name: /^Create$/ }).click();
+      await expect(page.locator('.message .header').filter({ hasText: /^Create Message$/ })).toBeVisible();
+      await page.getByPlaceholder(/Write your message/i).fill('hello from Passport');
+      await expect(page.getByRole('table', { name: 'Message preview' }).getByText('hello from Passport')).toBeVisible();
+      await page.getByRole('button', { name: /^Create message$/ }).click();
+      await expect(page.locator('.message .header').filter({ hasText: /^Message created and verified$/ })).toBeVisible();
+      const out = page.locator('textarea[readonly]');
+      await expect(out).toHaveValue(/^fabric:/, { timeout: 15000 });
+      const uri = await out.inputValue();
+      await page.getByRole('button', { name: /^Go back$/i }).click();
+      // The created message is an entry in the audit trail.
+      await expect(page.getByRole('list', { name: 'Audit trail' }).getByText('Created a ChatMessage')).toBeVisible();
+      await page.getByRole('button', { name: /^Import$/ }).click();
+      await page.getByPlaceholder('fabric:…').fill(uri);
+      await expect(page.locator('.message .header').filter({ hasText: /^Verified$/ })).toBeVisible();
+      await expect(page.getByText(/Valid signature by your account/)).toBeVisible();
+      await expect(page.getByRole('table', { name: 'Message details' }).getByText('hello from Passport')).toBeVisible();
+      // A different expected signer fails the check.
+      await page.getByPlaceholder(/Public key: 02/).fill('02' + '11'.repeat(32));
+      await expect(page.locator('.message .header').filter({ hasText: /^Not verified$/ })).toBeVisible();
+      await expect(page.getByText('The author is not the signer you expected.').first()).toBeVisible();
+      await page.getByRole('button', { name: /^Bitcoin signed message$/ }).click();
+      await page.getByRole('button', { name: /^Go back$/i }).click();
+      await page.getByRole('button', { name: /^Create$/ }).click();
+      await page.getByRole('button', { name: /^Bitcoin signed message$/ }).click();
+      await expect(page.getByPlaceholder(/Enter the exact message/i)).toBeVisible();
     } finally {
       await page.close();
     }
   });
 
-  test('Settings: Fabric nodes, add local harness URL, activate, mesh register, back', async ({ context, extensionId, baseURL }) => {
+  test('Settings: Developer Mode, localhost Fabric Relay on the harness port, mesh register, back', async ({ context, extensionId, baseURL }) => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
-      await page.getByRole('button', { name: /^Settings$/ }).click();
-      await expect(page.locator('.message .header').filter({ hasText: /^Settings$/ })).toBeVisible();
-      await page.getByRole('button', { name: 'Fabric', exact: true }).click();
-      await expect(page.getByRole('heading', { name: /Fabric Nodes/i })).toBeVisible();
-      await expect(page.getByRole('button', { name: /Register background mesh/i })).toBeVisible();
       const harness = baseURL ?? 'http://localhost:3044';
-      const hubInput = page.getByPlaceholder('https://hub.fabric.pub or http://127.0.0.1:3003');
-      await hubInput.fill(harness);
-      await page.getByRole('button', { name: /^Add Fabric Node$/ }).click();
-      const fabricRow = page.getByRole('listitem').filter({ hasText: fabricNodeListRowRe(harness) }).last();
-      await expect(fabricRow).toBeVisible({ timeout: 15000 });
-      await fabricRow.locator('button[title="Set active for mesh"]').click();
+      await ensureHarnessFabricNodeActive(page, harness);
+      await page.getByRole('button', { name: /^Settings$/ }).click();
+      await expect(page.getByText(`Relay: localhost:${harnessPort(harness)}`)).toBeVisible();
+      await page.getByRole('button', { name: 'Fabric', exact: true }).click();
+      await expect(page.getByRole('heading', { name: /Fabric Relay/i })).toBeVisible();
       await page.getByRole('button', { name: /Register background mesh/i }).click();
       await expect(page.getByText(/Background mesh registered/i)).toBeVisible({ timeout: 20000 });
       await page.getByRole('button', { name: /^All settings$/ }).click();
       await page.getByRole('button', { name: /^Back$/ }).click();
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
     } finally {
       await page.close();
     }
@@ -83,9 +116,10 @@ test.describe('@fabric/passport logged-in UX', () => {
     try {
       await loginWithTestMnemonic(page, extensionId);
       await ensureHarnessFabricNodeActive(page, baseURL);
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
-      await page.getByRole('button', { name: /^Peers & / }).click();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
+      await page.getByRole('button', { name: /^Network/ }).click();
       await page.getByRole('button', { name: /Connect & register/i }).click();
+      await page.locator('.ui.modal').getByRole('button', { name: 'Register' }).click();
       await expect(page.getByText(/Connected\.|HTTP \d+|Unexpected token|JSON|Failed to fetch/i)).toBeVisible({
         timeout: 20000
       });
@@ -94,15 +128,18 @@ test.describe('@fabric/passport logged-in UX', () => {
     }
   });
 
-  test('Logout confirm can be dismissed and dashboard remains', async ({ context, extensionId }) => {
+  test('Settings Clear Data confirm can be dismissed and dashboard remains', async ({ context, extensionId }) => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
-      await page.getByRole('button', { name: /^Logout$/ }).click();
-      await expect(page.getByText('Log out?', { exact: true })).toBeVisible();
-      await expect(page.getByText(/Logging out removes your Passport/i)).toBeVisible();
+      await page.getByRole('button', { name: /^Settings$/ }).click();
+      await page.getByRole('button', { name: /Security/ }).first().click();
+      await page.getByRole('button', { name: /^Clear Data$/ }).click();
+      await expect(page.getByText('Erase all extension data?', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: /^Cancel$/ }).click();
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: /^All settings$/ }).click();
+      await page.getByRole('button', { name: /^Back$/ }).click();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
     } finally {
       await page.close();
     }
@@ -112,11 +149,15 @@ test.describe('@fabric/passport logged-in UX', () => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
+      await page.getByLabel('Current account').click({ position: { x: 12, y: 12 } });
+      await expect(page.locator('.message .header').filter({ hasText: /^Accounts$/ })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+      await expect(page.locator('.message .header').filter({ hasText: /^Accounts$/ })).toBeVisible();
       await page.getByRole('button', { name: /^Add Account$/ }).click();
       await expect(page.locator('.message .header').filter({ hasText: /^Add Account$/ })).toBeVisible();
       await expect(page.getByRole('button', { name: /^Open Account$/ })).toBeVisible();
       await page.getByRole('button', { name: /Back to Dashboard/i }).click();
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
     } finally {
       await page.close();
     }
@@ -167,7 +208,7 @@ test.describe('@fabric/passport logged-in UX', () => {
       await lockedAgain.getByLabel('Lock password').fill(TEST_LOCK_PASSWORD);
       await lockedAgain.getByRole('button', { name: /^Unlock$/ }).click();
       await expect(page.locator('#passport-unlock-screen')).toBeHidden({ timeout: 30000 });
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
     } finally {
       await page.close();
     }

@@ -7,7 +7,9 @@ import { PASSPORT_EXTENSION_VERSION } from '../../constants/extensionVersion';
 import { FileStorageSection, fileStorageMenuItems } from '../../features/fileStorage';
 import AboutSection from './AboutSection';
 import BitcoinNodesSection from './BitcoinNodesSection';
-import FabricNodesSection from './FabricNodesSection';
+import DeveloperSection from './DeveloperSection';
+import FabricRelaySection from './FabricRelaySection';
+import { readRelay, relayLabel } from './fabricRelay';
 import LockSection from './LockSection';
 import type { BitcoinNode, FabricNode } from './nodeCatalog';
 import SecuritySection from './SecuritySection';
@@ -24,6 +26,12 @@ type Props = {
   onXpubQueryToken: (token: string) => void;
   fabricNodes: FabricNode[];
   onFabricNodes: (nodes: FabricNode[]) => void;
+  developerMode: boolean;
+  onDeveloperMode: (on: boolean) => void;
+  shareAlias: boolean;
+  onShareAlias: (share: boolean) => void;
+  /** The default identity's nickname, if it has one. */
+  alias: string | null;
   pairingHubs: string[];
   signersDisabled: boolean;
   canExport: boolean;
@@ -31,16 +39,6 @@ type Props = {
   onClearData: () => void;
   onBack: () => void;
 };
-
-function fabricHubLabel (nodes: FabricNode[]): string {
-  const active = nodes.find((node) => node.isActive);
-  if (!active) return 'No active hub';
-  try {
-    return new URL(active.hubAddress).host;
-  } catch {
-    return active.hubAddress;
-  }
-}
 
 function nodeCount (n: number): string {
   if (n === 0) return 'No nodes';
@@ -70,8 +68,14 @@ function menuItems (props: Props): SettingsMenuItem[] {
     {
       id: 'fabric',
       title: 'Fabric',
-      blurb: fabricHubLabel(props.fabricNodes),
+      blurb: `Relay: ${relayLabel(readRelay(props.fabricNodes))}`,
       icon: 'sitemap'
+    },
+    {
+      id: 'developer',
+      title: 'Developer',
+      blurb: props.developerMode ? 'Developer Mode on' : 'Developer Mode off',
+      icon: 'code'
     },
     ...fileStorageMenuItems(),
     {
@@ -136,7 +140,17 @@ export default function SettingsView (props: Props): React.ReactElement {
           />
         )}
         {section === 'fabric' && (
-          <FabricNodesSection nodes={props.fabricNodes} onNodes={props.onFabricNodes} />
+          <FabricRelaySection
+            nodes={props.fabricNodes}
+            onNodes={props.onFabricNodes}
+            developerMode={props.developerMode}
+            shareAlias={props.shareAlias}
+            onShareAlias={props.onShareAlias}
+            alias={props.alias}
+          />
+        )}
+        {section === 'developer' && (
+          <DeveloperSection developerMode={props.developerMode} onDeveloperMode={props.onDeveloperMode} />
         )}
         <FileStorageSection section={section} />
         {section === 'about' && <AboutSection />}

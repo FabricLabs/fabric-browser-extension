@@ -5,7 +5,7 @@
  * Split out from fabricBackground.ts to keep registration/setup separate from handler complexity.
  */
 
-import { FABRIC_MESH_HUB_REGISTRATION_KEY } from '../constants/fabricExtension';
+import { FABRIC_MESH_HUB_REGISTRATION_KEY, FABRIC_MESH_STATUS_KEY } from '../constants/fabricExtension';
 import { privateGet, privateRemove, privateSet } from '../utils/privateStore';
 import {
   FABRIC_RUNTIME_DELEGATE_SIGN_IN,
@@ -17,9 +17,11 @@ import {
   FABRIC_RUNTIME_PASSPORT_PEER_AUTHORIZE,
   FABRIC_RUNTIME_PASSPORT_PEER_CALL,
   FABRIC_RUNTIME_PASSPORT_PEER_CLOSE,
-  FABRIC_RUNTIME_PASSPORT_PEER_CONNECT
+  FABRIC_RUNTIME_PASSPORT_PEER_CONNECT,
+  FABRIC_RUNTIME_PEER_SESSIONS_END,
+  FABRIC_RUNTIME_PEER_SESSIONS_LIST
 } from '../constants/siteLogin';
-import { authorizePeerRequest, callPeerSession, closePeerSession } from './passportPeerSessions';
+import { authorizePeerRequest, callPeerSession, closePeerSession, endPeerSessions, listPeerSessions } from './passportPeerSessions';
 import {
   answerPassport,
   beginPeerContact,
@@ -340,6 +342,15 @@ export function handleFabricRuntimeMessage (
     return true;
   }
 
+  /** Offscreen mesh: Passport peer status, kept for the popup's Fabric Relay view. */
+  if (m.type === 'MESH_STATUS' && fromExtension && m.status && typeof m.status === 'object') {
+    if (chrome.storage.session) {
+      void chrome.storage.session.set({ [FABRIC_MESH_STATUS_KEY]: m.status })
+        .catch((err: unknown) => swallowNonFatal('mesh-status', err));
+    }
+    return false;
+  }
+
   if (m.type === 'MESH_SIGNALING') {
     const event = m.event as string;
     const hub = typeof m.hubAddress === 'string' ? m.hubAddress : '';
@@ -400,7 +411,8 @@ export function handleFabricRuntimeMessage (
     return true;
   }
 
-  if (m.type === 'FABRIC_TRUSTED_NODE_ORIGIN' && typeof m.origin === 'string') {
+  // Only Passport's own pages may mark a node trusted (Connect & register).
+  if (m.type === 'FABRIC_TRUSTED_NODE_ORIGIN' && fromExtension && typeof m.origin === 'string') {
     void mergeTrustedNodeOrigin(m.origin)
       .then(() => reapplyIdentityOutbandRules())
       .then(() => sendResponse({ ok: true }))
@@ -472,6 +484,20 @@ export function handleFabricRuntimeMessage (
   }
 
   /** Popup: the sign-ins waiting for an answer. */
+  if (m.type === FABRIC_RUNTIME_PEER_SESSIONS_LIST && fromExtension) {
+    void listPeerSessions()
+      .then((sessions) => sendResponse({ ok: true, sessions }))
+      .catch((e: unknown) => sendResponse({ ok: false, error: String(e instanceof Error ? e.message : e), sessions: [] }));
+    return true;
+  }
+
+  if (m.type === FABRIC_RUNTIME_PEER_SESSIONS_END && fromExtension && Array.isArray(m.sessionIds)) {
+    void endPeerSessions(m.sessionIds.map(String))
+      .then((out) => sendResponse(out))
+      .catch((e: unknown) => sendResponse({ ok: false, error: String(e instanceof Error ? e.message : e) }));
+    return true;
+  }
+
   if (m.type === FABRIC_RUNTIME_PASSPORT_LIST && fromExtension) {
     void readPendingPassport()
       .then((pending) => sendResponse({ ok: true, pending }))

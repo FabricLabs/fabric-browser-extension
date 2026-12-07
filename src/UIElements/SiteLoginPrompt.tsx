@@ -31,6 +31,7 @@ import { peerTrustStatus, readKnownPeers, rememberPeerSignIn, type KnownPeer, ty
 import type { PendingPassportRow } from '../background/fabricSiteLoginRuntime';
 import { passportSigners, useDelegationState } from './delegationApi';
 import SiteName from './SiteName';
+import type { PeerLinkInput } from '../utils/passportContract';
 import { useArmDelay } from './useArmDelay';
 
 export type AccountChoice = {
@@ -51,6 +52,8 @@ type Props = {
   needsUnlock?: boolean;
   /** Unlocks with the lock password; returns an error message or null on success. */
   onUnlock?: (password: string) => Promise<string | null> | string | null;
+  /** Called after each sign-in with what the peer saw, for the Passport contract (`LINK_PEER`). */
+  onLinked?: (link: PeerLinkInput) => void;
 };
 
 function secondsLeft (expiresAt: number | undefined): number | null {
@@ -116,7 +119,7 @@ const PEER_ACTS_AS_YOU = 'This page can call that peer as you, with no further c
  * only when the site asked and the user ticks them.
  */
 export default function SiteLoginPrompt (props: Props): React.ReactElement | null {
-  const { masterXprv, current, accounts, networks, needsUnlock, onUnlock } = props;
+  const { masterXprv, current, accounts, networks, needsUnlock, onUnlock, onLinked } = props;
   const [queue, setQueue] = useState<PendingPassportRow[]>([]);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -227,6 +230,28 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
     pull();
   }, [pending, armed, pull]);
 
+  /** Record the sign-in: the peer's key, and which of our identities it saw. */
+  const remember = useCallback(async (shown: { identity: 'main' | 'pairwise' | 'linked'; pubkey: string | null }) => {
+    if (!pending || !masterXprv) return;
+    const as = { account: accountIndex, network: effectiveNetwork, identity: shown.identity, pubkey: shown.pubkey };
+    const isPeer = pending.kind === 'peer' && !!pending.peer;
+    if (isPeer) await rememberPeerSignIn(masterXprv, String(pending.peer), pending.origin, peerName || null, as).catch(() => undefined);
+    else await rememberSignIn(masterXprv, pending.origin, shown.identity, { key: pending.siteAuthor, ...as }).catch(() => undefined);
+    if (onLinked) {
+      try {
+        onLinked({
+          key: isPeer ? String(pending.peer) : pending.siteAuthor,
+          kind: isPeer ? 'peer' : 'site',
+          origin: pending.origin,
+          ...as,
+          label: isPeer ? (peerName || null) : null
+        });
+      } catch (_) {
+        // The contract is an audit trail; a failure to record must not undo the sign-in.
+      }
+    }
+  }, [pending, masterXprv, accountIndex, effectiveNetwork, peerName, onLinked]);
+
   const approve = useCallback(async () => {
     if (!pending || !armed) return;
     if (!masterXprv) {
@@ -257,8 +282,7 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
           setError((res && typeof res.error === 'string') ? res.error : `${signer.name} did not answer`);
           return;
         }
-        if (pending.kind === 'peer' && pending.peer) await rememberPeerSignIn(masterXprv, pending.peer, pending.origin, peerName || null).catch(() => undefined);
-        else await rememberSignIn(masterXprv, pending.origin, 'linked').catch(() => undefined);
+        await remember({ identity: 'linked', pubkey: signer.pubkey });
       } else {
         const pairwise = choice !== 'main';
         const signed = signPassportAssertion({
@@ -277,8 +301,7 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
           setError(failure);
           return;
         }
-        if (pending.kind === 'peer' && pending.peer) await rememberPeerSignIn(masterXprv, pending.peer, pending.origin, peerName || null).catch(() => undefined);
-        else await rememberSignIn(masterXprv, pending.origin, pairwise ? 'pairwise' : 'main').catch(() => undefined);
+        await remember({ identity: pairwise ? 'pairwise' : 'main', pubkey: identityPubkey(pairwise) });
       }
       pull();
     } catch (e: unknown) {
@@ -287,7 +310,7 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
       setWaitingOn(null);
       setBusy(false);
     }
-  }, [pending, armed, masterXprv, needsUnlock, ticked, signers, choice, accountIndex, effectiveNetwork, answer, pull, peerName]);
+  }, [pending, armed, masterXprv, needsUnlock, ticked, signers, choice, accountIndex, effectiveNetwork, answer, pull, remember, identityPubkey]);
 
   const unlock = useCallback(async () => {
     if (!onUnlock) return;
@@ -351,7 +374,8 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
           <p>
             This site is asking you to sign in with Fabric. The answer works only
             for this site and expires in minutes. Approve only if you started this
-            sign-in.
+            sign-in. Sites you sign in to are listed under Peers, where you can
+            forget them.
           </p>
         )}
         {isPeer ? (
@@ -388,6 +412,12 @@ export default function SiteLoginPrompt (props: Props): React.ReactElement | nul
           </Form>
         ) : null}
         {site && !isPeer ? <SiteName site={site} /> : null}
+        {site && !isPeer && site.firstSeen && choice === 'main' && isAllowedFabricHub(pending.origin, gate) ? (
+          <Message size="small" info>
+            {site.registrable} is a trusted Hub, so Passport chose your main identity. Every trusted Hub
+            that sees it can tell it is you. Pick a separate identity below to stay unlinked.
+          </Message>
+        ) : null}
         {pending.tabTitle ? <p style={{ fontSize: '0.85em' }}>Tab: {pending.tabTitle}</p> : null}
         {purpose ? (
           <p>

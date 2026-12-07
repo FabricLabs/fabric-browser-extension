@@ -8,6 +8,7 @@ export type SettingsSectionId =
   | 'security'
   | 'bitcoin'
   | 'fabric'
+  | 'developer'
   | 'pages'
   | 'budget'
   | 'about';
@@ -16,7 +17,7 @@ export type SettingsMenuItem = {
   id: SettingsSectionId;
   title: string;
   blurb: string;
-  icon: 'lock' | 'shield alternate' | 'bitcoin' | 'sitemap' | 'file alternate outline' | 'bolt' | 'info circle';
+  icon: 'lock' | 'shield alternate' | 'bitcoin' | 'sitemap' | 'code' | 'file alternate outline' | 'bolt' | 'info circle';
 };
 
 type Props = {

@@ -638,3 +638,49 @@ export async function closePeerSession (m: Record<string, unknown>, origin: stri
   await dropSession(sessionId);
   return { ok: true };
 }
+
+/** What the popup's Peers page shows of each open session (no session keys). */
+export type PeerSessionListing = {
+  sessionId: string;
+  origin: string;
+  peer: string;
+  transport: 'ws' | 'http';
+  base: string;
+  identity: string;
+  network: string | null;
+  disclosed: string[];
+  issuedAt: number;
+  expiresAt: number;
+};
+
+export async function listPeerSessions (now: number = Date.now()): Promise<PeerSessionListing[]> {
+  return Object.values(await readPeerSessions(now)).map((r) => ({
+    sessionId: r.sessionId,
+    origin: r.origin,
+    peer: r.peer,
+    transport: r.transport,
+    base: r.base,
+    identity: r.identity.pubkey,
+    network: r.network,
+    disclosed: r.disclosed.slice(),
+    issuedAt: r.issuedAt,
+    expiresAt: r.expiresAt
+  }));
+}
+
+/** The user ends sessions from the Peers page: the page's next call is refused. */
+export async function endPeerSessions (sessionIds: string[]): Promise<{ ok: true; ended: number }> {
+  const live = await readPeerSessions();
+  let ended = 0;
+  for (const raw of sessionIds) {
+    const sessionId = String(raw || '').toLowerCase();
+    if (!live[sessionId]) continue;
+    const id = sessionConn.get(sessionId);
+    sessionConn.delete(sessionId);
+    const conn = id ? conns.get(id) : null;
+    if (conn && ![...sessionConn.values()].includes(conn.id)) closeConn(conn);
+    await dropSession(sessionId);
+    ended++;
+  }
+  return { ok: true, ended };
+}

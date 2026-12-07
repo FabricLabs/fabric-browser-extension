@@ -163,6 +163,24 @@ export function deriveReceiveAddress (xpub: string, networkName: string, index =
   }
 }
 
+/**
+ * Native SegWit address at `chain` (0 receive, 1 change) / `index` of an account xpub.
+ * @returns null when the xpub or index is not usable.
+ */
+export function deriveWalletAddress (xpub: string, networkName: string, chain: 0 | 1 | number, index: number): string | null {
+  if ((chain !== 0 && chain !== 1) || !Number.isInteger(index) || index < 0 || index > 0x7fffffff) return null;
+  const root = decodeBip32Root(xpub);
+  if (!root) return null;
+  try {
+    const child = root.derive(chain).derive(index);
+    const { address } = bitcoin.payments.p2wpkh({ pubkey: Buffer.from(child.publicKey), network: networkFromName(networkName) });
+    return address ?? null;
+  } catch (err: unknown) {
+    swallowNonFatal('bitcoin-derive-wallet-address', err);
+    return null;
+  }
+}
+
 async function fabricJsonRpcPost (
   baseUrl: string,
   pathSuffix: string,
@@ -306,6 +324,46 @@ export async function fetchTransactionHistory (
   }
 }
 
+/**
+ * The account's unspent outputs as the node's xpub scan (`scantxoutset`) finds
+ * them: confirmed coins only. Rows are the node's; read them with
+ * `readWalletUtxos` (`bitcoinPayment.ts`). Throws when the node cannot scan.
+ */
+export async function fetchWalletUtxos (
+  baseUrl: string,
+  xpub: string,
+  networkName: string,
+  opts?: FabricBitcoinHttpOpts
+): Promise<unknown[]> {
+  const trimmed = String(xpub || '').trim();
+  if (!trimmed) return [];
+  const root = baseUrl.replace(/\/+$/, '');
+  const res = await fetchWithTimeout(`${root}/services/bitcoin/xpub/utxos`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...xpubQueryAuthHeaders(opts?.xpubQueryToken) },
+    body: JSON.stringify(xpubQueryBody(trimmed, watchAddresses(trimmed, networkName, 20, opts?.standardXpub), opts?.standardXpub))
+  });
+  if (!res.ok) throw new Error(`The Fabric node could not list coins (HTTP ${res.status}).`);
+  const data = (await res.json()) as Record<string, unknown>;
+  return Array.isArray(data.utxos) ? data.utxos : [];
+}
+
+/**
+ * Fee rate (sat/vB) for confirmation within `blocks`, from the node's
+ * `estimatesmartfee`, or null when it has no estimate (regtest, a new node).
+ */
+export async function fetchFeeRate (baseUrl: string, blocks = 6): Promise<number | null> {
+  try {
+    const r = await bitcoinRpc(baseUrl, 'estimatesmartfee', [blocks]) as { feerate?: number } | null;
+    const btcPerKvb = Number(r && r.feerate);
+    if (!Number.isFinite(btcPerKvb) || btcPerKvb <= 0) return null;
+    return Math.max(1, Math.ceil((btcPerKvb * 1e8) / 1000));
+  } catch (err: unknown) {
+    swallowNonFatal('bitcoin-estimate-fee', err);
+    return null;
+  }
+}
+
 export async function fetchReceiveAddressFromNode (baseUrl: string): Promise<string | null> {
   try {
     const addr = await bitcoinRpc(baseUrl, 'getnewaddress', ['', 'bech32']) as string;
@@ -313,6 +371,34 @@ export async function fetchReceiveAddressFromNode (baseUrl: string): Promise<str
   } catch (err: unknown) {
     swallowNonFatal('bitcoin-getnewaddress', err);
     return null;
+  }
+}
+
+/** Whether the node's mempool would take a signed transaction (`testmempoolaccept`, public). */
+export async function testTransaction (baseUrl: string, txHex: string): Promise<{ allowed: boolean; reason: string | null; vsize: number | null; feeSats: number | null }> {
+  const r = await bitcoinRpc(baseUrl, 'testmempoolaccept', [[txHex]]) as Array<Record<string, any>>;
+  const row = Array.isArray(r) ? r[0] : null;
+  if (!row) throw new Error('The Fabric node gave no answer.');
+  const fee = row.fees && row.fees.base != null ? Math.round(Number(row.fees.base) * 1e8) : null;
+  return {
+    allowed: row.allowed === true,
+    reason: row.allowed === true ? null : String(row['reject-reason'] || row['package-error'] || 'rejected'),
+    vsize: Number.isFinite(Number(row.vsize)) ? Number(row.vsize) : null,
+    feeSats: Number.isFinite(fee as number) ? fee : null
+  };
+}
+
+/**
+ * Relay a signed transaction through the node's `BroadcastSignedTransaction`
+ * (no admin token on regtest, or when the operator allows public broadcast).
+ */
+export async function relaySignedTransaction (baseUrl: string, txHex: string): Promise<{ ok: true; txid: string } | { ok: false; error: string }> {
+  try {
+    const r = await rpc(baseUrl, 'BroadcastSignedTransaction', [{ signedTxHex: txHex }]) as Record<string, unknown>;
+    if (r && r.status === 'success' && typeof r.txid === 'string') return { ok: true, txid: r.txid };
+    return { ok: false, error: String((r && r.message) || 'The Fabric node did not broadcast it.') };
+  } catch (err: unknown) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
