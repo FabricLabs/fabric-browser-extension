@@ -11,11 +11,11 @@ test.describe('@fabric/passport Peers', () => {
     try {
       await loginWithTestMnemonic(page, extensionId);
       await page.getByRole('button', { name: /^Network/ }).click();
-      const peers = page.getByRole('list', { name: 'Peers' });
-      await expect(peers).toBeVisible({ timeout: 20000 });
-
-      // The default relay is a built-in trusted Hub that never presented a key here.
-      const relay = peers.getByRole('button', { name: 'Peer hub.fabric.pub' });
+      // The default relay is a built-in trusted Hub that never presented a key here:
+      // it is listed apart, by address.
+      const keyless = page.getByRole('list', { name: 'Sites without a key' });
+      await expect(keyless).toBeVisible({ timeout: 20000 });
+      const relay = keyless.getByRole('button', { name: 'Peer hub.fabric.pub' });
       await expect(relay).toBeVisible();
       await relay.click();
       const details = page.getByLabel('Details for hub.fabric.pub');
@@ -29,6 +29,32 @@ test.describe('@fabric/passport Peers', () => {
       await expect(dialog.getByText(/main identity key/)).toBeVisible();
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(dialog).toHaveCount(0);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('Home → Peers is one list by public key, filtered by identity and search', async ({ context, extensionId }) => {
+    const page = await context.newPage();
+    try {
+      await loginWithTestMnemonic(page, extensionId);
+      await page.getByRole('button', { name: 'Peers', exact: true }).click();
+      await expect(page.getByLabel('Identity')).toBeVisible({ timeout: 20000 });
+      await expect(page.getByLabel('Search peers and sites')).toBeVisible();
+      await expect(page.getByLabel('Peers views')).toHaveCount(0);
+
+      // Built-in Hubs never signed anything here: listed apart, by address.
+      const keyless = page.getByRole('list', { name: 'Sites without a key' });
+      await expect(keyless.getByRole('button', { name: 'Peer hub.fabric.pub' })).toBeVisible({ timeout: 20000 });
+
+      // Search narrows the list; nothing matches a made-up name.
+      await page.getByLabel('Search peers and sites').fill('no-such-peer-anywhere');
+      await expect(page.getByText('Nothing matches your search.')).toBeVisible();
+      await page.getByLabel('Search peers and sites').fill('hub.fabric');
+      await expect(keyless.getByRole('button', { name: 'Peer hub.fabric.pub' })).toBeVisible();
+
+      await page.getByRole('button', { name: 'Back' }).click();
+      await expect(page.getByRole('button', { name: 'Peers', exact: true })).toBeVisible();
     } finally {
       await page.close();
     }

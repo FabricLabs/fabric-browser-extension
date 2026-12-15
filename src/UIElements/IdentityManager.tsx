@@ -46,7 +46,8 @@ import DelegationRequestPrompt from './DelegationRequestPrompt';
 import PaymentRequestPrompt from './PaymentRequestPrompt';
 import FederationsPanel from './FederationsPanel';
 import SettingsView from './settings/SettingsView';
-import { DEFAULT_BITCOIN_NODES, DEFAULT_FABRIC_NODES, type BitcoinNode, type FabricNode } from './settings/nodeCatalog';
+import { DEFAULT_BITCOIN_NODES, DEFAULT_FABRIC_NODES, normalizeBitcoinNodes, type BitcoinNode, type FabricNode } from './settings/nodeCatalog';
+import { DEFAULT_LIGHT_CLIENT_NODES, lightClientNetworksFor, normalizeLightClientNodes, verifyWithLightClients, type LightClientNode } from '../utils/spvClient';
 import { normalizeRelayNodes } from './settings/fabricRelay';
 import { localContractSummary } from '../fabric/passportMeshPeer';
 import { clampAutoLockMinutes, DEFAULT_AUTO_LOCK_MINUTES } from './settings/lockTimer';
@@ -78,6 +79,7 @@ import {
   publicIdentities,
   readVaultBackup,
   recallMaster,
+  PASSPORT_MASTER_SESSION_KEY,
   rememberMaster,
   renameAccount,
   switchAccount,
@@ -114,6 +116,9 @@ import {
   type ReadFabricMessage
 } from '../utils/fabricPasteMessage';
 import { classifyFabricFrame, type ClassifiedFabricMessage } from '../utils/fabricMessageKinds';
+import { buildContractIndex, fetchContractName, messageContractRefs, type MessageContractRefs } from '../utils/contractIndex';
+import type { FederationMemberState } from '../services/federations';
+import ContractsPanel from './ContractsPanel';
 import {
   DEFAULT_IDENTITY,
   accountRecord,
@@ -290,7 +295,7 @@ const truncateMiddle = (str: string | undefined, frontLen: number = 5, backLen: 
 /** Hub faucets only hand out coins on test networks. */
 const FAUCET_NETWORKS = new Set(['regtest', 'signet']);
 
-type KeyGenerationState = 'initial' | 'warning' | 'generating' | 'complete' | 'xprv_login' | 'logged_in' | 'wallet' | 'peers' | 'add_identity' | 'confirmation' | 'settings' | 'derivation_password_warning' | 'identity_detail' | 'login_selection' | 'seed_phrase_login' | 'sign_message' | 'verify_message' | 'messages' | 'send' | 'receive' | 'derivation_password_entry';
+type KeyGenerationState = 'initial' | 'warning' | 'generating' | 'complete' | 'xprv_login' | 'logged_in' | 'wallet' | 'peers' | 'peer_browser' | 'add_identity' | 'confirmation' | 'settings' | 'derivation_password_warning' | 'identity_detail' | 'login_selection' | 'seed_phrase_login' | 'sign_message' | 'verify_message' | 'messages' | 'send' | 'receive' | 'derivation_password_entry';
 type WalletSubView = 'history' | null;
 type PasswordState = 'input' | 'verifying' | 'error';
 
@@ -300,6 +305,8 @@ type Identity = VaultIdentity;
 const DEFAULT_SETTINGS = {
   autoLockTimer: DEFAULT_AUTO_LOCK_MINUTES,
   bitcoinNodes: DEFAULT_BITCOIN_NODES,
+  /** Public Esplora servers Passport checks as a light client (SPV). */
+  lightClientNodes: DEFAULT_LIGHT_CLIENT_NODES,
   fabricNodes: DEFAULT_FABRIC_NODES,
   /** Optional; must match Hub `FABRIC_BITCOIN_XPUB_QUERY_TOKEN` when the hub gates xpub scans. */
   xpubQueryToken: '',
@@ -312,6 +319,7 @@ const DEFAULT_SETTINGS = {
 interface Settings {
   autoLockTimer: number;
   bitcoinNodes: BitcoinNode[];
+  lightClientNodes: LightClientNode[];
   fabricNodes: FabricNode[];
   xpubQueryToken: string;
   developerMode: boolean;
@@ -325,7 +333,8 @@ function normalizeSettings (raw: Partial<Settings> | undefined): Settings {
     : DEFAULT_AUTO_LOCK_MINUTES;
   return {
     autoLockTimer,
-    bitcoinNodes: Array.isArray(raw?.bitcoinNodes) ? raw.bitcoinNodes : DEFAULT_SETTINGS.bitcoinNodes,
+    bitcoinNodes: normalizeBitcoinNodes(raw?.bitcoinNodes),
+    lightClientNodes: normalizeLightClientNodes(raw?.lightClientNodes),
     fabricNodes: normalizeRelayNodes(raw?.fabricNodes ?? DEFAULT_SETTINGS.fabricNodes, raw?.developerMode === true),
     xpubQueryToken:
       typeof raw?.xpubQueryToken === 'string' ? raw.xpubQueryToken : DEFAULT_SETTINGS.xpubQueryToken,
@@ -497,7 +506,35 @@ const ensureWalletLoaded = async (node: BitcoinNode): Promise<string> => {
   }
 };
 
-const IdentityManager = () => {
+/** Same JSON for the same data, whatever the key order. */
+function stableJson (value: unknown): string {
+  return JSON.stringify(value, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, (v as Record<string, unknown>)[k]]))
+    : v));
+}
+
+/** Open the full-page Settings (the options page) in a tab, at a section when given. */
+export function openSettingsTab (section?: string): void {
+  if (typeof chrome === 'undefined' || !chrome.runtime) return;
+  if (!section && typeof chrome.runtime.openOptionsPage === 'function') {
+    void chrome.runtime.openOptionsPage();
+    return;
+  }
+  const url = chrome.runtime.getURL(`options.html${section ? `#${section}` : ''}`);
+  if (chrome.tabs && typeof chrome.tabs.create === 'function') void chrome.tabs.create({ url });
+}
+
+export type IdentityManagerProps = {
+  /**
+   * `popup`: the toolbar popup (default).
+   * `options`: the Settings page in a tab; it opens on Settings, comes back to
+   * Settings instead of Home, and leaves site approvals to the popup.
+   */
+  surface?: 'popup' | 'options';
+};
+
+const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
+  const isOptionsPage = surface === 'options';
   const [state, setState] = useState<KeyGenerationState>('initial');
   const [seedPhrase, setSeedPhrase] = useState<string | null>(null);
   /** BIP39 passphrase (the derivation password): with the seed phrase it makes the master. */
@@ -561,6 +598,7 @@ const IdentityManager = () => {
   const [nodeSigninBusy, setNodeSigninBusy] = useState(false);
   const [confirmRegister, setConfirmRegister] = useState(false);
   const [peersReload, setPeersReload] = useState(0);
+  /** Peers browser (Home → Peers): which tab, and which peer row to open in "All peers". */
   const [nodeSigninResult, setNodeSigninResult] = useState<{ ok: boolean; fabricPeerId?: string; clock?: number; nodeAddress?: string; error?: string } | null>(null);
   const [arcNotifications, setArcNotifications] = useState<Array<{
     key: string;
@@ -580,6 +618,8 @@ const IdentityManager = () => {
   const [walletBalance, setWalletBalance] = useState<WalletBalance | null>(null);
   const [walletBalanceLoading, setWalletBalanceLoading] = useState(false);
   const [walletTxs, setWalletTxs] = useState<WalletTransaction[]>([]);
+  /** Light client (SPV) checks of history rows, by txid: checked here, not taken from the Hub. */
+  const [spvChecks, setSpvChecks] = useState<Record<string, { state: 'checking' | 'ok' | 'failed'; text: string }>>({});
   const [walletTxsLoading, setWalletTxsLoading] = useState(false);
   const [walletView, setWalletView] = useState<WalletSubView>(null);
   const [btcStatus, setBtcStatus] = useState<BitcoinStatus | null>(null);
@@ -592,6 +632,7 @@ const IdentityManager = () => {
   const [settings, setSettings] = useState<Settings>({
     autoLockTimer: DEFAULT_SETTINGS.autoLockTimer,
     bitcoinNodes: DEFAULT_SETTINGS.bitcoinNodes,
+    lightClientNodes: DEFAULT_SETTINGS.lightClientNodes,
     fabricNodes: DEFAULT_SETTINGS.fabricNodes,
     xpubQueryToken: DEFAULT_SETTINGS.xpubQueryToken,
     developerMode: DEFAULT_SETTINGS.developerMode,
@@ -664,6 +705,84 @@ const IdentityManager = () => {
   const [isAdopting, setIsAdopting] = useState(false);
   const [openMessageId, setOpenMessageId] = useState<string | null>(null);
   const [openFrameId, setOpenFrameId] = useState<string | null>(null);
+
+  /** Settings page only: saved federation member states (public data: descriptors, answers). */
+  const [federationStates, setFederationStates] = useState<FederationMemberState[]>([]);
+  /** Application contract names a Hub tracks, by id (labels only). */
+  const [contractNames, setContractNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!isOptionsPage || typeof chrome === 'undefined' || !chrome.storage) return undefined;
+    let live = true;
+    const read = () => {
+      chrome.storage.local.get(null).then((all) => {
+        if (!live) return;
+        setFederationStates(Object.keys(all || {})
+          .filter((k) => k.startsWith('fabric_federations:'))
+          .map((k) => all[k] as FederationMemberState)
+          .filter((st) => st && st.type === 'PassportFederations'));
+      }).catch((err: unknown) => swallowNonFatal('contracts-federations', err));
+    };
+    read();
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && Object.keys(changes).some((k) => k.startsWith('fabric_federations:'))) read();
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    return () => {
+      live = false;
+      chrome.storage.onChanged.removeListener(onChanged);
+    };
+  }, [isOptionsPage]);
+
+  /** What each held message names (contract or federation), read from its frame. */
+  const messageRefs = useMemo(() => {
+    if (!isOptionsPage || !statechain) return [];
+    return listMessages(statechain).map((record) => {
+      let refs: MessageContractRefs = { contractId: null, federationId: null, name: null };
+      try {
+        const parsed = core.fabricUri.parseFabricUriBytes(record.uri);
+        if (parsed.ok) {
+          const classified = classifyFabricFrame(parsed.buffer, record.author);
+          refs = messageContractRefs(classified.body, classified.wireType);
+          if (!refs.federationId && classified.federation) refs.federationId = classified.federation.federationId || null;
+          const contractRow = classified.rows.find((r) => r.label === 'Contract');
+          if (!refs.contractId && contractRow && /^[0-9a-f]{12,128}$/i.test(contractRow.value)) refs.contractId = contractRow.value.toLowerCase();
+        }
+      } catch (err: unknown) {
+        swallowNonFatal('contracts-classify', err);
+      }
+      return { record, refs };
+    });
+  }, [isOptionsPage, statechain]);
+
+  const contractEntries = useMemo(() => buildContractIndex({
+    passport: statechain ? {
+      id: statechain.contract,
+      frames: statechain.frames.length,
+      digest: passportDigest(statechain),
+      messages: listMessages(statechain),
+      created: Object.values(statechain.state.content.created || {})
+    } : null,
+    messages: messageRefs,
+    federations: federationStates,
+    names: contractNames
+  }), [statechain, messageRefs, federationStates, contractNames]);
+
+  // Name application contracts from the relay Hub, once each.
+  useEffect(() => {
+    if (!isOptionsPage || !activeHubBase) return;
+    const missing = contractEntries.filter((e) => e.kind === 'application' && !e.name && !(e.id in contractNames));
+    if (!missing.length) return;
+    let live = true;
+    void Promise.all(missing.map(async (e) => [e.id, await fetchContractName(activeHubBase, e.id)] as const)).then((rows) => {
+      if (!live) return;
+      setContractNames((prev) => {
+        const next = { ...prev };
+        for (const [id, name] of rows) next[id] = name || '';
+        return next;
+      });
+    });
+    return () => { live = false; };
+  }, [isOptionsPage, activeHubBase, contractEntries, contractNames]);
   /** The Accounts panel on the account detail page, behind its toolbar button. */
   const [showAccountsPanel, setShowAccountsPanel] = useState(false);
   const chainRef = useRef<PassportContractChain | null>(null);
@@ -791,6 +910,9 @@ const IdentityManager = () => {
     lastActivityPersistedRef.current = now;
     void touchFabricActivity(now);
   }, []);
+  /** Lock from another surface (the master left session storage there). */
+  const performAutoLockRef = useRef<() => void>(() => {});
+  performAutoLockRef.current = () => performAutoLock(false);
 
   useEffect(() => {
     if (!storageHydrated) return;
@@ -922,6 +1044,75 @@ const IdentityManager = () => {
     return () => { cancelled = true; };
   }, [masterXprv, storageHydrated]);
 
+  /**
+   * The popup and the Settings tab can be open together. Each notes what it
+   * wrote; a write it did not make (`fabric.private.changed`) is read back,
+   * and a lock or unlock elsewhere (the master in session storage) applies
+   * here too.
+   */
+  const ownWritesRef = useRef<string[]>([]);
+  const noteOwnWrite = (json: string) => {
+    ownWritesRef.current = [json, ...ownWritesRef.current.filter((j) => j !== json)].slice(0, 16);
+  };
+  const syncRef = useRef({ vault, settings, masterXprv, secretsPhase, storageHydrated });
+  syncRef.current = { vault, settings, masterXprv, secretsPhase, storageHydrated };
+
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.onChanged) return undefined;
+    let cancelled = false;
+
+    const readBack = async () => {
+      const cur = syncRef.current;
+      if (!cur.storageHydrated) return;
+      const raw = await privateGet(STORAGE_KEY);
+      const sealed = await privateGet(SETTINGS_SECRETS_KEY);
+      const rawJson = raw == null ? null : stableJson(raw);
+      const sealedJson = sealed == null ? null : stableJson(sealed);
+      const ours = (j: string | null) => j === null || ownWritesRef.current.includes(j);
+      if (ours(rawJson) && ours(sealedJson)) return;
+      if (raw == null) return; // erased elsewhere: the erase path reloads its own surface
+      const restored = readStorageState(raw);
+      let next = restored.settings;
+      if (cur.masterXprv) {
+        if (cur.secretsPhase !== 'open') return; // the unlock effect is still opening the secrets
+        let opened = null;
+        try {
+          opened = await openSecrets(await settingsSecretsKey(cur.masterXprv), sealed);
+        } catch (err: unknown) {
+          swallowNonFatal('settings-secrets-sync', err);
+        }
+        next = mergeSecrets(next, opened);
+      }
+      if (cancelled) return;
+      const latest = syncRef.current;
+      if (stableJson(next) !== stableJson(latest.settings)) setSettings(next);
+      if (restored.vault && stableJson(restored.vault) !== stableJson(latest.vault)) setVault(restored.vault);
+    };
+
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'session') return;
+      const master = changes[PASSPORT_MASTER_SESSION_KEY];
+      if (master) {
+        const cur = syncRef.current;
+        if (!master.newValue && cur.masterXprv) {
+          performAutoLockRef.current();
+        } else if (master.newValue && !cur.masterXprv && cur.vault) {
+          void recallMaster(cur.vault).then((open) => { if (open && !cancelled) setMasterXprv(open); });
+        }
+      }
+      const changed = changes['fabric.private.changed'];
+      const what = changed && typeof changed.newValue === 'string' ? changed.newValue : '';
+      if (what.startsWith(`${STORAGE_KEY}:`) || what.startsWith(`${SETTINGS_SECRETS_KEY}:`)) {
+        void readBack().catch((err: unknown) => swallowNonFatal('passport-storage-sync', err));
+      }
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    return () => {
+      cancelled = true;
+      chrome.storage.onChanged.removeListener(onChanged);
+    };
+  }, []);
+
   useEffect(() => {
     const saveState = async () => {
       if (!storageHydrated) return;
@@ -932,7 +1123,9 @@ const IdentityManager = () => {
         if (plan.secrets === null) {
           await privateRemove(SETTINGS_SECRETS_KEY);
         } else if (plan.secrets !== 'keep' && masterXprv) {
-          await privateSet(SETTINGS_SECRETS_KEY, await sealSecrets(await settingsSecretsKey(masterXprv), plan.secrets));
+          const sealed = await sealSecrets(await settingsSecretsKey(masterXprv), plan.secrets);
+          noteOwnWrite(stableJson(sealed));
+          await privateSet(SETTINGS_SECRETS_KEY, sealed);
         }
         if (phase === 'open') secretsSealedRef.current = true;
         const state: StorageState = {
@@ -942,6 +1135,7 @@ const IdentityManager = () => {
           settings: plan.settings
         };
 
+        noteOwnWrite(stableJson(state));
         await privateSet(STORAGE_KEY, state);
       } catch (error) {
         console.error('Failed to save state:', error);
@@ -3020,12 +3214,6 @@ const IdentityManager = () => {
         onClick: () => openWalletPage(null)
       }] : []),
       {
-        key: 'settings',
-        icon: 'setting',
-        tip: 'Settings',
-        onClick: () => setState('settings')
-      },
-      {
         key: 'history',
         icon: 'list',
         // Opens the wallet, so it also carries the federation items waiting for an answer.
@@ -3034,6 +3222,13 @@ const IdentityManager = () => {
           : 'Transaction history',
         badge: federationsPending || undefined,
         onClick: () => openWalletPage('history')
+      },
+      // Last: the rightmost shortcut.
+      {
+        key: 'settings',
+        icon: 'setting',
+        tip: 'Settings',
+        onClick: () => setState('settings')
       }
     ];
     return (
@@ -3207,8 +3402,45 @@ const IdentityManager = () => {
                           <span style={{ color: tx.amount >= 0 ? '#21ba45' : '#db2828', fontFamily: 'monospace', fontWeight: 'bold' }}>
                             {tx.amount >= 0 ? '+' : ''}{formatSats(Math.round(tx.amount * 1e8))}
                           </span>
-                          <span style={{ fontSize: '0.78em', color: 'rgba(255,255,255,0.45)' }}>
+                          <span style={{ fontSize: '0.78em', color: 'rgba(255,255,255,0.45)', display: 'flex', alignItems: 'center', gap: '0.4em' }}>
                             {tx.confirmations > 0 ? `${tx.confirmations} conf` : 'unconfirmed'}
+                            {tx.confirmations > 0 && lightClientNetworksFor(btcStatus?.network).length ? (() => {
+                              const check = spvChecks[tx.txid];
+                              if (check && check.state !== 'checking') {
+                                return (
+                                  <Icon
+                                    name={check.state === 'ok' ? 'check circle' : 'warning circle'}
+                                    color={check.state === 'ok' ? 'green' : 'red'}
+                                    title={check.text}
+                                    aria-label={check.text}
+                                    style={{ margin: 0 }}
+                                  />
+                                );
+                              }
+                              return (
+                                <Button
+                                  size="mini"
+                                  basic
+                                  inverted
+                                  compact
+                                  loading={check?.state === 'checking'}
+                                  content="Verify"
+                                  title="Check this transaction's Merkle proof and block work with the light client servers"
+                                  aria-label={`Verify ${tx.txid} with a light client`}
+                                  onClick={() => {
+                                    setSpvChecks((c) => ({ ...c, [tx.txid]: { state: 'checking', text: '' } }));
+                                    void verifyWithLightClients(settings.lightClientNodes, btcStatus?.network, tx.txid).then((r) => {
+                                      setSpvChecks((c) => ({
+                                        ...c,
+                                        [tx.txid]: r.ok
+                                          ? { state: 'ok', text: `In block ${r.height}: proof and block work checked (${r.server})` }
+                                          : { state: 'failed', text: `Not verified: ${r.error}` }
+                                      }));
+                                    });
+                                  }}
+                                />
+                              );
+                            })() : null}
                           </span>
                         </div>
                         <div style={{ fontSize: '0.75em', color: 'rgba(255,255,255,0.4)', marginTop: '0.15em' }}>
@@ -3536,6 +3768,46 @@ const IdentityManager = () => {
     );
   };
 
+  /** Home → Peers: every peer by public key, with the sites each one answered for. */
+  const renderPeerBrowserPage = () => (
+    <div className="fade-in" style={{ width: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75em' }}>
+        <h3 style={{ margin: 0, color: 'white', fontSize: '1.05em' }}>
+          <Icon name="sitemap" style={{ marginRight: '0.35em' }} />
+          Peers
+        </h3>
+        <Button size="mini" inverted color="grey" onClick={() => setPeersReload((n) => n + 1)}>
+          Refresh
+        </Button>
+      </div>
+
+      {renderPeerBrowserBody()}
+
+      <Button.Group vertical fluid style={{ marginTop: '1em' }}>
+        <Button inverted color="grey" content='Back' onClick={() => setState('logged_in')} />
+      </Button.Group>
+    </div>
+  );
+
+  /** Peers & sites, one row per public key: the Peers page, and Settings → Peers & sites. */
+  const renderPeerBrowserBody = () => (
+    <Segment inverted style={darkPanelStyle}>
+      <PeersPanel
+        master={masterXprv}
+        relay={activeHubBase}
+        reload={peersReload}
+        identities={identities.map((i) => ({ account: i.account, network: i.network, name: i.name, isCurrent: i.isCurrent }))}
+        onCopy={copyWithNotice}
+        onForgotten={(entry, title) => {
+          const master = masterXprv;
+          if (!master) return;
+          void updateStatechain((chain) => unlinkPeer(chain, master, entry.id, title))
+            .catch((err: unknown) => swallowNonFatal('passport-contract-unlink-peer', err));
+        }}
+      />
+    </Segment>
+  );
+
   const renderUnlockScreen = () => {
     if (!showUnlockModal || typeof document === 'undefined') return null;
 
@@ -3794,14 +4066,13 @@ const IdentityManager = () => {
 
       <Button
         fluid
-        icon='inbox'
+        icon='sitemap'
         style={{ marginTop: '1em' }}
-        content={statechain && listMessages(statechain).length ? `Messages (${listMessages(statechain).length})` : 'Messages'}
+        content='Peers'
+        aria-label='Peers'
         onClick={() => {
-          setOpenMessageId(null);
-          setOpenFrameId(null);
-          setClipboardNotice(null);
-          setState('messages');
+          setPeersReload((n) => n + 1);
+          setState('peer_browser');
         }}
       />
       <Button.Group widths={2} fluid style={{ marginTop: '0.5em' }}>
@@ -4116,6 +4387,8 @@ const IdentityManager = () => {
       }}
       bitcoinNodes={settings.bitcoinNodes}
       onBitcoinNodes={(bitcoinNodes) => handleSettingsChange('bitcoinNodes', bitcoinNodes)}
+      lightClientNodes={settings.lightClientNodes}
+      onLightClientNodes={(lightClientNodes) => handleSettingsChange('lightClientNodes', lightClientNodes)}
       xpubQueryToken={settings.xpubQueryToken}
       onXpubQueryToken={(token) => handleSettingsChange('xpubQueryToken', token)}
       fabricNodes={settings.fabricNodes}
@@ -4135,13 +4408,65 @@ const IdentityManager = () => {
       onExport={() => { void handleExportWallet(); }}
       onClearData={() => openEraseConfirm('erase_all')}
       onBack={() => setState('logged_in')}
+      layout={isOptionsPage ? 'page' : 'popup'}
+      onOpenInTab={isOptionsPage ? undefined : () => openSettingsTab()}
+      accounts={isOptionsPage ? {
+        rows: identities.map((i) => ({
+          key: pairKey(i),
+          name: i.name || `Account ${i.account}`,
+          account: i.account,
+          network: i.network,
+          id: i.id || '',
+          isCurrent: i.isCurrent
+        })),
+        hasPassport: !!vault,
+        onRename: (key) => {
+          const found = identities.find((i) => pairKey(i) === key);
+          if (found) handleEditIdentity(found);
+        },
+        onDetails: (key) => {
+          setSelectedKey(key);
+          setState('identity_detail');
+        },
+        onAdd: () => {
+          setVaultError(null);
+          setAccountForm(f => ({ ...f, network: signingIdentity ? signingIdentity.network : f.network }));
+          setShowAccountsPanel(false);
+          setState('add_identity');
+        }
+      } : undefined}
+      contracts={isOptionsPage ? (
+        <ContractsPanel
+          entries={contractEntries}
+          messageCount={statechain ? listMessages(statechain).length : null}
+          onOpenMessages={() => {
+            setOpenMessageId(null);
+            setOpenFrameId(null);
+            setClipboardNotice(null);
+            setState('messages');
+          }}
+          onOpenMessage={(id) => {
+            setOpenMessageId(id);
+            setOpenFrameId(null);
+            setClipboardNotice(null);
+            setState('messages');
+          }}
+          onCopy={(text) => { void navigator.clipboard.writeText(text).catch(() => undefined); }}
+        />
+      ) : undefined}
+      peers={isOptionsPage && vault ? (
+        <div style={{ background: '#1b1c1d', borderRadius: '0.3rem', padding: '0.75em' }}>
+          {renderPeerBrowserBody()}
+        </div>
+      ) : undefined}
     />
   );
 
   const renderView = () => {
     switch (state) {
       case 'initial':
-        return renderInitialState();
+        // No Passport yet: the Settings tab still configures nodes; creating one happens in the popup.
+        return isOptionsPage ? renderSettings() : renderInitialState();
       case 'warning':
         return renderIntroductionState();
       case 'generating':
@@ -4153,11 +4478,14 @@ const IdentityManager = () => {
       case 'xprv_login':
         return renderXprvLoginState();
       case 'logged_in':
-        return renderLoggedInState();
+        // The Settings tab has no Home: Back lands on Settings.
+        return isOptionsPage ? renderSettings() : renderLoggedInState();
       case 'wallet':
         return renderWalletPage();
       case 'peers':
         return renderPeersPage();
+      case 'peer_browser':
+        return renderPeerBrowserPage();
       case 'add_identity':
         return renderAddIdentityState();
       case 'derivation_password_warning':
@@ -4500,7 +4828,8 @@ const IdentityManager = () => {
         </Modal>
       )}
 
-      {vaultCurrent && !showUnlockModal ? (
+      {/* Site, delegation, and payment approvals are answered in the popup only, never twice. */}
+      {vaultCurrent && !showUnlockModal && !isOptionsPage ? (
         <SiteLoginPrompt
           masterXprv={masterXprv}
           current={{ account: vaultCurrent.account, network: vaultCurrent.network, label: vaultCurrent.label }}
@@ -4511,8 +4840,8 @@ const IdentityManager = () => {
           onLinked={recordPeerLink}
         />
       ) : null}
-      {!showUnlockModal ? <DelegationRequestPrompt hubBase={activeHubBase} cosignerHex={cosignerHex} /> : null}
-      {!showUnlockModal ? <PaymentRequestPrompt /> : null}
+      {!showUnlockModal && !isOptionsPage ? <DelegationRequestPrompt hubBase={activeHubBase} cosignerHex={cosignerHex} /> : null}
+      {!showUnlockModal && !isOptionsPage ? <PaymentRequestPrompt /> : null}
     </div>
   );
 };

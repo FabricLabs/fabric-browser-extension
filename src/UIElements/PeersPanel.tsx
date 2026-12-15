@@ -1,38 +1,45 @@
 'use strict';
 
 /**
- * Peers: every site, Hub, Fabric node, peer, and linked signer this Passport
- * has linked an identity to, one row per public key (`peerBook`). A site that
- * never presented a key is listed by its address and marked unverified.
+ * Peers & sites: every site, Hub, Fabric node, mesh peer, and linked signer
+ * this Passport has linked an identity to, one row per public key
+ * (`peerBook`). A peer is the key it signed with: a site's sign-in, a peer
+ * session, or a WebRTC mesh session handshake. Each row lists the web sites
+ * that key answered for, with the identity each one saw. Sites that never
+ * signed anything are listed apart, by address, as unverified.
  *
- * Each row says which of the user's keys that peer saw, and lets the user end
- * its open sessions and forget it. Forgetting removes Passport's sign-in
+ * Filter by identity (which of the user's loaded identities a row saw) and
+ * search by name, address, or key. Each row says which of the user's keys
+ * that peer saw, and lets the user open its sites, end its open sessions, and
+ * forget it. Forgetting removes Passport's sign-in
  * records (the next sign-in counts as new) and adds `UNLINK_PEER` to the
  * Passport contract; the peer keeps whatever it already saw.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Icon, Label, List, Loader, Message, Modal } from 'semantic-ui-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Button, Dropdown, Icon, Input, Label, List, Loader, Message, Modal } from 'semantic-ui-react';
+import { FABRIC_RUNTIME_PEER_SESSIONS_END } from '../constants/siteLogin';
 import {
-  FABRIC_RUNTIME_PEER_SESSIONS_END,
-  FABRIC_RUNTIME_PEER_SESSIONS_LIST
-} from '../constants/siteLogin';
-import { DEFAULT_FABRIC_HUB_ORIGINS, loadFabricHubAllowlistExtras } from '../utils/fabricHubAllowlist';
-import {
-  buildPeerBook,
   forgetRegistrations,
   peerKey,
   presentedWarning,
-  readRegistrations,
   registrationOriginsOf,
   siteOriginsOf,
   type PeerEntry,
-  type PeerLink,
-  type PeerSessionSummary
+  type PeerLink
 } from '../utils/peerBook';
-import { forgetPeers, readKnownPeers } from '../utils/peerTrust';
-import { forgetSignIns, readSignedInSites } from '../utils/signedInSites';
-import { useDelegationState } from './delegationApi';
+import { forgetPeers } from '../utils/peerTrust';
+import { forgetSignIns } from '../utils/signedInSites';
+import {
+  ALL_IDENTITIES,
+  UNATTRIBUTED,
+  filterPeers,
+  identityOptions,
+  peerSites,
+  type LinkedSite,
+  type LinkedSitesIdentity
+} from '../utils/linkedSites';
+import { sendRuntime as send, usePeerBook } from './usePeerBook';
 
 const muted: React.CSSProperties = { color: 'rgba(255,255,255,0.55)', fontSize: '0.78em' };
 
@@ -65,8 +72,35 @@ const KIND_LABELS: Record<string, string> = {
   peer: 'Peer session',
   relay: 'Registered',
   hub: 'Trusted Hub',
-  signer: 'Linked signer'
+  signer: 'Linked signer',
+  mesh: 'Mesh'
 };
+
+const IDENTITY_LABELS: Record<string, string> = {
+  main: 'Main identity',
+  pairwise: 'Site-only identity',
+  linked: 'Linked signer'
+};
+
+const IDENTITY_TIPS: Record<string, string> = {
+  main: 'This site saw the account’s main identity key: other sites shown that key can tell it is you.',
+  pairwise: 'This site saw a key Passport made for it alone.',
+  linked: 'A linked signer answered this sign-in.'
+};
+
+const VIA_LABELS: Record<string, string> = {
+  site: 'Signed in',
+  peer: 'Peer session',
+  relay: 'Registered'
+};
+
+function openSite (origin: string): void {
+  if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.create === 'function') {
+    void chrome.tabs.create({ url: origin });
+    return;
+  }
+  window.open(origin, '_blank', 'noopener');
+}
 
 function linkLine (link: PeerLink): string {
   const what = link.kind === 'relay' ? 'Registered' : link.kind === 'peer' ? 'Signed in by peer session' : 'Signed in';
@@ -74,14 +108,6 @@ function linkLine (link: PeerLink): string {
   if (!link.as) return `${what}${from}`;
   const shown = link.as.identity === 'main' ? 'your main identity' : link.as.identity === 'pairwise' ? 'its own identity' : 'a linked signer';
   return `${what}${from} · saw ${shown}, account #${link.as.account} on ${link.as.network}`;
-}
-
-async function send<T> (message: Record<string, unknown>): Promise<T | null> {
-  try {
-    return await chrome.runtime.sendMessage(message) as T;
-  } catch {
-    return null;
-  }
 }
 
 export type PeersPanelProps = {
@@ -93,83 +119,52 @@ export type PeersPanelProps = {
   /** After Passport forgets a row: record `UNLINK_PEER`. */
   onForgotten?: (entry: PeerEntry, title: string) => void;
   onCopy?: (text: string, label: string) => void;
+  /** Peer row to open (and scroll to) when the list loads. */
+  openPeerId?: string | null;
+  /** Loaded identities, for the identity filter. */
+  identities?: Array<LinkedSitesIdentity & { isCurrent?: boolean }>;
 };
 
 export default function PeersPanel (props: PeersPanelProps): React.ReactElement {
-  const { master, relay, reload, onForgotten, onCopy } = props;
-  const { state: delegation, refresh: refreshDelegation } = useDelegationState();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<{
-    sites: Awaited<ReturnType<typeof readSignedInSites>>;
-    peers: Awaited<ReturnType<typeof readKnownPeers>>;
-    registrations: Awaited<ReturnType<typeof readRegistrations>>;
-    sessions: PeerSessionSummary[];
-    hubs: string[];
-  } | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  const { master, relay, reload, onForgotten, onCopy, openPeerId, identities } = props;
+  const { book, data, loading, error, setError, load } = usePeerBook(master, relay, reload);
+  const [open, setOpen] = useState<string | null>(openPeerId || null);
+  const [identity, setIdentity] = useState<string>(ALL_IDENTITIES);
+  const [query, setQuery] = useState('');
+
+  const filter = useMemo(() => identityOptions(book, identities || []), [book, identities]);
+  const options = useMemo(() => {
+    const opts = [{ key: ALL_IDENTITIES, value: ALL_IDENTITIES, text: `All identities (${book.length})` }];
+    for (const o of filter.options) {
+      opts.push({
+        key: o.id,
+        value: o.id,
+        text: `${o.label} · #${o.account} ${o.network}${o.loaded ? '' : ' (not loaded)'} (${o.count})`
+      });
+    }
+    if (filter.unattributed) opts.push({ key: UNATTRIBUTED, value: UNATTRIBUTED, text: `Older sign-ins (${filter.unattributed})` });
+    return opts;
+  }, [filter, book.length]);
+  const shown = useMemo(() => filterPeers(book, { identity, query }), [book, identity, query]);
+  const keyed = shown.filter((e) => e.key);
+  const keyless = shown.filter((e) => !e.key);
   const [confirm, setConfirm] = useState<PeerEntry | null>(null);
   const [busy, setBusy] = useState(false);
-  const [tick, setTick] = useState(0);
-
-  const load = useCallback(() => setTick((t) => t + 1), []);
 
   useEffect(() => {
-    let cancelled = false;
-    if (!master) {
-      setData(null);
-      return undefined;
-    }
-    setLoading(true);
-    setError(null);
-    Promise.all([
-      readSignedInSites(master),
-      readKnownPeers(master),
-      readRegistrations(master),
-      typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function'
-        ? send<{ ok: boolean; sessions?: PeerSessionSummary[] }>({ type: FABRIC_RUNTIME_PEER_SESSIONS_LIST })
-        : Promise.resolve(null),
-      loadFabricHubAllowlistExtras().catch(() => [] as string[])
-    ]).then(([sites, peers, registrations, sessions, hubs]) => {
-      if (cancelled) return;
-      setData({
-        sites,
-        peers,
-        registrations,
-        sessions: sessions && Array.isArray(sessions.sessions) ? sessions.sessions : [],
-        hubs
-      });
-    }).catch((e: unknown) => {
-      if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => { cancelled = true; };
-  }, [master, reload, tick]);
+    if (!openPeerId) return;
+    setOpen(openPeerId);
+    setIdentity(ALL_IDENTITIES);
+    setQuery('');
+  }, [openPeerId]);
 
-  // The page's Refresh bumps `reload`: also re-read linked signers.
+  // Bring the requested row into view once it is listed.
   useEffect(() => {
-    if (reload) refreshDelegation();
-  }, [reload]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const book = useMemo(() => {
-    if (!data) return [];
-    const signers = (delegation && Array.isArray(delegation.signers) ? delegation.signers : []).map((s) => ({
-      pubkey: s.pubkey,
-      name: s.name,
-      scopes: [...new Set(s.received.filter((g) => !g.revoked).flatMap((g) => g.scopes))]
-    }));
-    return buildPeerBook({
-      sites: data.sites,
-      peers: data.peers,
-      sessions: data.sessions,
-      registrations: data.registrations,
-      hubs: data.hubs,
-      builtInHubs: DEFAULT_FABRIC_HUB_ORIGINS,
-      relay,
-      signers
-    });
-  }, [data, delegation, relay]);
+    if (!openPeerId || !book.some((e) => e.id === openPeerId)) return;
+    if (typeof document === 'undefined') return;
+    const el = document.querySelector(`[data-peer-id="${CSS.escape(openPeerId)}"]`);
+    if (el && typeof (el as HTMLElement).scrollIntoView === 'function') (el as HTMLElement).scrollIntoView({ block: 'nearest' });
+  }, [openPeerId, book]);
 
   const endSessions = async (entry: PeerEntry) => {
     if (!entry.sessions.length) return;
@@ -200,9 +195,33 @@ export default function PeersPanel (props: PeersPanelProps): React.ReactElement 
   /** Whether Passport holds anything about the row it can forget. */
   const forgettable = (entry: PeerEntry) => entry.links.length > 0 || entry.sessions.length > 0;
 
+  const renderSite = (site: LinkedSite) => (
+    <List.Item key={site.origin} data-site-origin={site.origin}>
+      <List.Content>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4em', flexWrap: 'wrap' }}>
+          <Icon name="world" style={{ color: 'rgba(255,255,255,0.7)' }} />
+          <span style={{ color: 'rgba(255,255,255,0.9)', wordBreak: 'break-all' }}>{site.host}</span>
+          {site.sessions ? <Label size="mini" color="green">{site.sessions === 1 ? 'Session open' : `${site.sessions} sessions open`}</Label> : null}
+          {site.identity ? (
+            <Label size="mini" basic title={IDENTITY_TIPS[site.identity]} style={{ background: 'transparent', color: site.identity === 'main' ? '#fbbd08' : 'rgba(255,255,255,0.75)' }}>
+              {IDENTITY_LABELS[site.identity]}
+            </Label>
+          ) : null}
+          <Button size="mini" inverted compact icon="external" content="Open" aria-label={`Open ${site.host}`} onClick={() => openSite(site.origin)} style={{ marginLeft: 'auto' }} />
+        </div>
+        <div style={{ ...muted, marginLeft: '1.5em' }}>
+          {site.via.map((v) => VIA_LABELS[v] || v).join(' · ')}
+          {site.last ? ` · last ${when(site.last)}` : ''}
+          {site.pubkey ? <> · saw <code title={site.pubkey}>{short(site.pubkey)}</code></> : null}
+        </div>
+      </List.Content>
+    </List.Item>
+  );
+
   const renderRow = (entry: PeerEntry) => {
     const title = peerTitle(entry);
     const expanded = open === entry.id;
+    const sites = peerSites(entry);
     const warning = presentedWarning(entry);
     return (
       <List.Item key={entry.id} data-peer-id={entry.id}>
@@ -219,8 +238,9 @@ export default function PeersPanel (props: PeersPanelProps): React.ReactElement 
             <Icon name={expanded ? 'caret down' : 'caret right'} />
             <strong style={{ color: 'rgba(255,255,255,0.92)', fontSize: '0.9em', wordBreak: 'break-all' }}>{title}</strong>
             {entry.relay ? <Label size="mini" color="blue">Relay</Label> : null}
+            {entry.mesh ? <Label size="mini" color="teal" title="Connected now over WebRTC; it signed the session handshake with this key">Connected</Label> : null}
             {entry.sessions.length ? <Label size="mini" color="green">{entry.sessions.length === 1 ? 'Session open' : `${entry.sessions.length} sessions open`}</Label> : null}
-            {entry.kinds.filter((k) => k !== 'hub' || !entry.relay).map((k) => (
+            {entry.kinds.filter((k) => (k !== 'hub' || !entry.relay) && k !== 'mesh').map((k) => (
               <Label key={k} size="mini" basic style={{ background: 'transparent', color: 'rgba(255,255,255,0.75)' }}>{KIND_LABELS[k] || k}</Label>
             ))}
             {!entry.key ? <Label size="mini" color="yellow" title="This peer never signed anything with a key">No key</Label> : null}
@@ -230,6 +250,7 @@ export default function PeersPanel (props: PeersPanelProps): React.ReactElement 
             {entry.key
               ? <code title={entry.key}>{short(entry.key, 10, 8)}</code>
               : entry.links.length ? 'Legacy web: known by address only' : 'No key yet: known by address only'}
+            {sites.length ? ` · ${sites.length === 1 ? sites[0].host : `${sites.length} sites`}` : ''}
             {entry.last ? ` · last ${when(entry.last)}` : ''}
           </div>
           {expanded ? (
@@ -247,7 +268,20 @@ export default function PeersPanel (props: PeersPanelProps): React.ReactElement 
                 </Message>
               )}
               {warning ? <Message size="tiny" warning style={{ margin: '0 0 0.5em' }}>{warning}</Message> : null}
-              {entry.origins.length ? <div style={muted}>Addresses: {entry.origins.join(', ')}</div> : null}
+              {entry.mesh ? (
+                <div style={muted}>
+                  Connected over WebRTC since {when(entry.mesh.connectedAt)}. Both sides signed and checked the Fabric
+                  session handshake, bound to this connection.
+                </div>
+              ) : null}
+              {sites.length ? (
+                <List divided inverted size="mini" aria-label={`Sites for ${title}`} style={{ margin: '0.35em 0' }}>
+                  {sites.map((site) => renderSite(site))}
+                </List>
+              ) : null}
+              {entry.origins.filter((o) => !sites.some((site) => site.origin === o)).length ? (
+                <div style={muted}>Addresses: {entry.origins.filter((o) => !sites.some((site) => site.origin === o)).join(', ')}</div>
+              ) : null}
               {entry.presented.length ? (
                 <div style={muted}>
                   Your keys it saw: {entry.presented.map((k) => <code key={k} title={k} style={{ marginRight: '0.4em' }}>{short(k)}</code>)}
@@ -305,15 +339,53 @@ export default function PeersPanel (props: PeersPanelProps): React.ReactElement 
   return (
     <div>
       <p style={{ ...muted, margin: 0 }}>
-        Everything your identities are linked to, one row per public key.
+        Everything your identities are linked to, one row per public key, with the sites each key answered for.
       </p>
-      {!master ? <p style={{ ...muted, marginTop: '0.5em' }}>Unlock Passport to see your peers.</p> : null}
+      {!master ? <p style={{ ...muted, marginTop: '0.5em' }}>Unlock Passport to see your peers and sites.</p> : null}
       {error ? <Message negative size="tiny">{error}</Message> : null}
       {master && loading && !data ? <Loader active inline="centered" size="small" /> : null}
       {master && data ? (
-        <List divided inverted relaxed size="small" aria-label="Peers" style={{ marginTop: '0.5em' }}>
-          {book.map(renderRow)}
-        </List>
+        <>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4em', margin: '0.6em 0' }}>
+            <Dropdown
+              selection
+              fluid
+              aria-label="Identity"
+              options={options}
+              value={identity}
+              onChange={(_e, d) => setIdentity(String(d.value || ALL_IDENTITIES))}
+            />
+            <Input
+              fluid
+              size="small"
+              icon="search"
+              placeholder="Search by name, site, or key…"
+              aria-label="Search peers and sites"
+              value={query}
+              onChange={(_e, d) => setQuery(String(d.value || ''))}
+            />
+          </div>
+          {book.length && !shown.length ? (
+            <p style={{ ...muted, marginTop: '0.5em' }}>{query ? 'Nothing matches your search.' : 'This identity is not linked to anything yet.'}</p>
+          ) : null}
+          {keyed.length ? (
+            <List divided inverted relaxed size="small" aria-label="Peers" style={{ marginTop: '0.5em' }}>
+              {keyed.map(renderRow)}
+            </List>
+          ) : null}
+          {keyless.length ? (
+            <div role="group" aria-label="Without a key" style={{ marginTop: '0.9em' }}>
+              <div style={{ color: 'white', fontSize: '0.85em', fontWeight: 600 }}>
+                <Icon name="unlock" />
+                Without a key
+                <span style={{ ...muted, fontWeight: 400, marginLeft: '0.4em' }}>Known by address only: they never signed anything</span>
+              </div>
+              <List divided inverted relaxed size="small" aria-label="Sites without a key" style={{ marginTop: '0.35em' }}>
+                {keyless.map(renderRow)}
+              </List>
+            </div>
+          ) : null}
+        </>
       ) : null}
 
       <Modal open={!!confirm} size="tiny" aria-label="Forget peer" onClose={() => (busy ? undefined : setConfirm(null))}>

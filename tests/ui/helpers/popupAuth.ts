@@ -41,3 +41,16 @@ export async function loginWithTestMnemonic (
   await page.getByRole('button', { name: /^Import$/ }).click();
   await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible({ timeout: 45000 });
 }
+
+/** The Settings page's Fabric section (Messages and contracts live there, not in the popup). */
+export async function openFabricSettings (page: Page, extensionId: string): Promise<void> {
+  await page.goto(`chrome-extension://${extensionId}/options.html#fabric`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('list', { name: 'Contracts' })).toBeVisible({ timeout: 20000 });
+}
+
+/** Open Messages from the Settings page. */
+export async function openMessages (page: Page, extensionId: string): Promise<void> {
+  await openFabricSettings(page, extensionId);
+  await page.getByRole('button', { name: /^Messages/ }).click();
+  await expect(page.locator('.message .header').filter({ hasText: /^Messages$/ })).toBeVisible();
+}

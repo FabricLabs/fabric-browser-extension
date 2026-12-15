@@ -3,7 +3,7 @@
 import { test, expect } from './extension.fixtures';
 import { ensureHarnessFabricNodeActive, harnessPort } from './helpers/fabricNodeSettings';
 import { TEST_LOCK_PASSWORD } from './constants';
-import { loginWithTestMnemonic } from './helpers/popupAuth';
+import { loginWithTestMnemonic, openMessages } from './helpers/popupAuth';
 
 test.describe('@fabric/passport logged-in UX', () => {
   test.describe.configure({ timeout: 120000 });
@@ -20,14 +20,15 @@ test.describe('@fabric/passport logged-in UX', () => {
       await expect(page.getByRole('button', { name: /^Logout$/ })).toHaveCount(0);
       const shortcuts = page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' }).getByRole('button');
       await expect(shortcuts.first()).toHaveAccessibleName(/^Network/);
-      await expect(shortcuts.last()).toHaveAccessibleName('Transaction history');
+      // Settings is the rightmost shortcut.
+      await expect(shortcuts.last()).toHaveAccessibleName('Settings');
       await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' }).getByRole('button', { name: /^(Send|Receive)$/ })).toHaveCount(0);
       // Accounts live on the account detail page now, not on home.
       await expect(page.getByRole('button', { name: /^Add Account$/ })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^Send$/ })).toBeVisible();
       await expect(page.getByRole('button', { name: /^Receive$/ })).toBeVisible();
-      // Create and Import live in Messages now.
-      await expect(page.getByRole('button', { name: /^Messages/ })).toBeVisible();
+      // Messages (Create, Import) live on the Settings page, not in the popup.
+      await expect(page.getByRole('button', { name: /^Messages/ })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^Create$/ })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^Import$/ })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /Refresh balance/i })).toHaveCount(0);
@@ -40,7 +41,7 @@ test.describe('@fabric/passport logged-in UX', () => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
-      await page.getByRole('button', { name: /^Messages/ }).click();
+      await openMessages(page, extensionId);
       await page.getByRole('button', { name: /^Import$/ }).click();
       await expect(page.locator('.message .header').filter({ hasText: /^Import Message$/ })).toBeVisible();
       await expect(page.getByPlaceholder('fabric:…')).toBeVisible();
@@ -49,7 +50,7 @@ test.describe('@fabric/passport logged-in UX', () => {
       await page.getByRole('button', { name: /^Go back$/i }).click();
       await expect(page.locator('.message .header').filter({ hasText: /^Messages$/ })).toBeVisible();
       await page.getByRole('button', { name: /^Go back$/i }).click();
-      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Contracts' })).toBeVisible();
     } finally {
       await page.close();
     }
@@ -59,7 +60,7 @@ test.describe('@fabric/passport logged-in UX', () => {
     const page = await context.newPage();
     try {
       await loginWithTestMnemonic(page, extensionId);
-      await page.getByRole('button', { name: /^Messages/ }).click();
+      await openMessages(page, extensionId);
       await page.getByRole('button', { name: /^Create$/ }).click();
       await expect(page.locator('.message .header').filter({ hasText: /^Create Message$/ })).toBeVisible();
       await page.getByPlaceholder(/Write your message/i).fill('hello from Passport');

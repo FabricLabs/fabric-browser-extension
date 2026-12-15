@@ -7,6 +7,7 @@
  */
 
 import { test, expect } from './extension.fixtures';
+import { waitForPassport } from './helpers/passportHello';
 import { loginWithTestMnemonic, openExtensionPopup } from './helpers/popupAuth';
 import { openFirstIdentityInList, readDisplayedXpubLine } from './helpers/identityXpubLine';
 
@@ -37,15 +38,9 @@ test.describe('Shared identity across two site origins (same seed)', () => {
       const pLo = await context.newPage();
       try {
         await pLocal.goto(`${baseURL as string}/test.html`, { waitUntil: 'domcontentloaded' });
-        await pLocal.waitForFunction(
-          () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-          { timeout: 20000 }
-        );
+        await waitForPassport(pLocal);
         await pLo.goto(`${originOther}/test.html`, { waitUntil: 'domcontentloaded' });
-        await pLo.waitForFunction(
-          () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-          { timeout: 20000 }
-        );
+        await waitForPassport(pLo);
         expect(
           new URL(pLocal.url()).origin,
           'harness page and second tab use different hosts for cross-origin check'

@@ -38,7 +38,7 @@ test.describe('@fabric/passport popup size', () => {
 
       // A taller screen grows the popup to Chrome's limit (and scrolls past it)…
       await page.getByRole('button', { name: /^Network/ }).click();
-      await expect(page.getByRole('list', { name: 'Peers' })).toBeVisible({ timeout: 20000 });
+      await expect(page.getByRole('list', { name: 'Sites without a key' })).toBeVisible({ timeout: 20000 });
       expect(await fitPopup(page)).toBeGreaterThan(MAX_POPUP);
       await shot(page, 'peers');
 

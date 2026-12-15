@@ -1,7 +1,7 @@
 'use strict';
 
 import { test, expect } from './extension.fixtures';
-import { loginWithTestMnemonic } from './helpers/popupAuth';
+import { loginWithTestMnemonic, openFabricSettings, openMessages } from './helpers/popupAuth';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const core = require('../../src/utils/loadFabricPassport');
@@ -44,8 +44,7 @@ test.describe('@fabric/passport Import Message → Statechain', () => {
     try {
       await loginWithTestMnemonic(page, extensionId);
 
-      await page.getByRole('button', { name: /^Messages$/ }).click();
-      await expect(page.locator('.message .header').filter({ hasText: /^Messages$/ })).toBeVisible();
+      await openMessages(page, extensionId);
       await expect(page.getByText('No messages yet. Import one and adopt it.')).toBeVisible();
       // A new Passport's contract starts at its genesis.
       await expect(page.getByRole('list', { name: 'Audit trail' }).getByText(/Passport created/)).toBeVisible();
@@ -71,8 +70,16 @@ test.describe('@fabric/passport Import Message → Statechain', () => {
       await page.getByRole('button', { name: /^Go back$/ }).click();
       await expect(page.getByRole('button', { name: /^Messages \(1\)$/ })).toBeVisible();
 
-      // Survives reopening the popup.
-      await page.reload();
+      // The group invitation names a GoonCitizen contract: it is listed under Contracts.
+      const contracts = page.getByRole('list', { name: 'Contracts' });
+      await expect(contracts.getByText('Passport contract')).toBeVisible();
+      const goon = contracts.getByRole('button', { name: /^Application contract ffffffffffff/ });
+      await expect(goon).toBeVisible();
+      await goon.click();
+      await expect(contracts.getByRole('list', { name: /^Messages of / }).getByText('Ironclad Haulers')).toBeVisible();
+
+      // Survives reopening the page.
+      await openFabricSettings(page, extensionId);
       await expect(page.getByRole('button', { name: /^Messages \(1\)$/ })).toBeVisible({ timeout: 15000 });
       await page.getByRole('button', { name: /^Messages \(1\)$/ }).click();
       await page.getByRole('list', { name: 'Adopted messages' }).getByText('Ironclad Haulers').first().click();
@@ -98,7 +105,7 @@ test.describe('@fabric/passport Import Message → Statechain', () => {
       await expect(page.getByLabel('Account details').getByText('Field Ops').first()).toBeVisible();
       await page.getByRole('button', { name: /^Back$/ }).click();
 
-      await page.getByRole('button', { name: /^Messages/ }).click();
+      await openMessages(page, extensionId);
       const trail = page.getByRole('list', { name: 'Audit trail' });
       const entry = trail.getByText(/nicknamed “Field Ops”/);
       await expect(entry).toBeVisible({ timeout: 15000 });

@@ -28,7 +28,7 @@
 import { privateGet, privateSet } from './privateStore';
 import { openRecord, recordMacKey, sealRecord } from './recordSeal';
 
-export type PeerLinkKind = 'site' | 'peer' | 'relay' | 'hub' | 'signer';
+export type PeerLinkKind = 'site' | 'peer' | 'relay' | 'hub' | 'signer' | 'mesh';
 
 /** Which of the user's identities a peer saw. */
 export type PresentedIdentity = {
@@ -78,8 +78,18 @@ export type PeerEntry = {
   builtInHub: boolean;
   relay: boolean;
   signer: { name: string; scopes: string[] } | null;
+  /** Connected now over the WebRTC mesh, its key proven by the signed session handshake. */
+  mesh: { connectedAt: number; alias: string | null } | null;
   first: number | null;
   last: number | null;
+};
+
+/** A peer connected over the WebRTC mesh (from the mesh status). */
+export type MeshPeerInput = {
+  /** x-only key the peer signed its session handshake with. */
+  pubkey: string;
+  connectedAt: number;
+  alias: string | null;
 };
 
 /** What Passport recorded about a site sign-in. Older records have only the first three fields. */
@@ -123,6 +133,7 @@ export type PeerBookInput = {
   relay?: string | null;
   registrations?: Record<string, NodeRegistration>;
   signers?: Array<{ pubkey: string; name: string; scopes: string[] }>;
+  mesh?: MeshPeerInput[];
 };
 
 /** A pubkey as x-only hex (from 64-hex x-only or 66-hex compressed), or null. */
@@ -188,6 +199,7 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
         builtInHub: false,
         relay: false,
         signer: null,
+        mesh: null,
         first: null,
         last: null
       };
@@ -223,6 +235,14 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
     entry.signer = { name: signer.name, scopes: signer.scopes.slice() };
     if (!entry.name) entry.name = signer.name;
     if (!entry.kinds.includes('signer')) entry.kinds.push('signer');
+  }
+  for (const peer of input.mesh || []) {
+    if (!peerKey(peer.pubkey)) continue;
+    const entry = row(peer.pubkey, null);
+    entry.mesh = { connectedAt: peer.connectedAt, alias: peer.alias || null };
+    if (!entry.kinds.includes('mesh')) entry.kinds.push('mesh');
+    if (!entry.name && peer.alias) entry.name = peer.alias;
+    entry.last = maxTime(entry.last, peer.connectedAt);
   }
   for (const [origin, record] of Object.entries(input.sites || {})) {
     if (!record || !peerKey(record.key)) continue;
@@ -274,7 +294,7 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
     entry.links.sort((a, b) => (b.last || 0) - (a.last || 0));
   }
   return [...rows.values()].sort((a, b) =>
-    (b.sessions.length ? 1 : 0) - (a.sessions.length ? 1 : 0) ||
+    (b.sessions.length || b.mesh ? 1 : 0) - (a.sessions.length || a.mesh ? 1 : 0) ||
     (b.relay ? 1 : 0) - (a.relay ? 1 : 0) ||
     (b.last || 0) - (a.last || 0) ||
     a.id.localeCompare(b.id));

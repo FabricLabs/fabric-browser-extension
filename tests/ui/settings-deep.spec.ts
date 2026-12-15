@@ -34,7 +34,14 @@ test.describe('@fabric/passport Settings (deep)', () => {
       await page.getByRole('button', { name: /^All settings$/ }).click();
 
       await page.getByRole('button', { name: 'Bitcoin', exact: true }).click();
-      await expect(page.getByRole('heading', { name: /^Bitcoin Nodes$/i, level: 4 })).toBeVisible();
+      await expect(page.getByRole('heading', { name: /^Fabric edge nodes$/i, level: 4 })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Fabric edge nodes' }).getByText('hub-fabric-pub')).toBeVisible();
+      await expect(page.getByRole('heading', { name: /^Light clients \(SPV\)$/i, level: 4 })).toBeVisible();
+      const spv = page.getByRole('list', { name: 'Light clients' });
+      await expect(spv.getByText('https://mempool.space/api', { exact: true })).toBeVisible();
+      await expect(spv.getByText('https://blockstream.info/api', { exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: /^Bitcoin Core \(RPC\)$/i, level: 4 })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Bitcoin Core RPC nodes' }).getByText('playnet-regtest')).toBeVisible();
       await page.getByRole('button', { name: /^All settings$/ }).click();
 
       await page.getByRole('button', { name: 'Fabric', exact: true }).click();

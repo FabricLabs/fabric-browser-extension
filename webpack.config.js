@@ -68,6 +68,16 @@ function resolveFabricDelegationCoreRoot () {
   }
   throw new Error('Linked signers need @fabric/core with types/delegation.js frame statics (set FABRIC_CORE to a core checkout)');
 }
+/** Core tree for the WebRTC session handshake (same order as `src/utils/loadFabricChannelSession.js`). */
+function resolveFabricChannelCoreRoot () {
+  for (const root of fabricCoreRoots().concat([path.resolve(__dirname, '../fabric-clean')])) {
+    if (fs.existsSync(path.join(root, 'functions', 'channelSession.js'))) {
+      console.log(`[webpack] channel session core: ${root}`);
+      return root;
+    }
+  }
+  throw new Error('The Fabric mesh needs @fabric/core with functions/channelSession.js (set FABRIC_CORE to a core checkout)');
+}
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const CopyPlugin = require('copy-webpack-plugin');
@@ -83,6 +93,7 @@ module.exports = (env, argv) => {
     mode: isProduction ? 'production' : 'development',
     entry: {
       popup: './src/UIElements/popup/index.tsx',
+      options: './src/UIElements/options/index.tsx',
       content: './src/content.ts',
       background: './src/background/serviceWorkerMain.ts',
       offscreen: './src/background/offscreenMain.ts'
@@ -102,7 +113,7 @@ module.exports = (env, argv) => {
       clean: {
         keep: (filename) => {
           const f = String(filename || '').replace(/\\/g, '/');
-          return !/^js\/(popup|vendors)\.[a-f0-9]+\.js(\.map)?$/.test(f);
+          return !/^js\/(popup|options|vendors)\.[a-f0-9]+\.js(\.map)?$/.test(f);
         }
       }
     },
@@ -123,14 +134,14 @@ module.exports = (env, argv) => {
         })
       ],
       splitChunks: {
-        chunks: (chunk) => chunk.name === 'popup',
+        chunks: (chunk) => chunk.name === 'popup' || chunk.name === 'options',
         cacheGroups: {
           vendor: {
             test: /[\\/]node_modules[\\/]/,
             name: 'vendors',
             // Content scripts and the service worker load as single files; only the popup HTML
-            // includes the vendors chunk.
-            chunks: (chunk) => chunk.name === 'popup'
+            // and options HTML include the vendors chunk.
+            chunks: (chunk) => chunk.name === 'popup' || chunk.name === 'options'
           }
         }
       }
@@ -186,7 +197,9 @@ module.exports = (env, argv) => {
         'fabric-federation-core': resolveFabricFederationCoreRoot(),
         [path.resolve(__dirname, 'src/utils/loadFabricFederation.js')]: path.resolve(__dirname, 'src/utils/fabricFederationCore.browser.js'),
         'fabric-delegation-core': resolveFabricDelegationCoreRoot(),
-        [path.resolve(__dirname, 'src/utils/loadFabricDelegation.js')]: path.resolve(__dirname, 'src/utils/fabricDelegationCore.browser.js')
+        [path.resolve(__dirname, 'src/utils/loadFabricDelegation.js')]: path.resolve(__dirname, 'src/utils/fabricDelegationCore.browser.js'),
+        'fabric-channel-core': resolveFabricChannelCoreRoot(),
+        [path.resolve(__dirname, 'src/utils/loadFabricChannelSession.js')]: path.resolve(__dirname, 'src/utils/fabricChannelSessionCore.browser.js')
       }
     },
     module: {
@@ -307,6 +320,11 @@ module.exports = (env, argv) => {
         filename: 'popup.html',
         template: 'src/UIElements/popup/index.html',
         chunks: ['popup'],
+      }),
+      new HtmlWebpackPlugin({
+        filename: 'options.html',
+        template: 'src/UIElements/options/index.html',
+        chunks: ['options'],
       }),
       new CopyPlugin({
         patterns: [

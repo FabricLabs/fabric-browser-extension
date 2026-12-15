@@ -13,6 +13,7 @@
  */
 
 import { test, expect } from './extension.fixtures';
+import { waitForPassport } from './helpers/passportHello';
 import { clearMeshHubRegistration, readMeshHubRegistration } from './helpers/extensionStorage';
 import { getHubMeshPageUrl } from './helpers/remoteHubUrl';
 
@@ -30,10 +31,7 @@ if (run) {
       const url = meshUrl as string;
       try {
         await page.goto(url, { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(
-          () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-          { timeout: 25000 }
-        );
+        await waitForPassport(page, 25000);
         await page.getByRole('button', { name: /Register background mesh/i }).click();
         const origin = new URL(url).origin;
         const expectedHub = `${origin}/`;
@@ -57,10 +55,7 @@ if (run) {
       const url = meshUrl as string;
       try {
         await page.goto(url, { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(
-          () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-          { timeout: 25000 }
-        );
+        await waitForPassport(page, 25000);
         await page.getByRole('button', { name: /Register background mesh/i }).click();
         await expect
           .poll(

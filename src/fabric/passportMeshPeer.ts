@@ -12,9 +12,13 @@
  * `P2P_PEER_ALIAS` frame. The contract itself stays in the popup, because its
  * genesis links every account to one master key (`docs/PASSPORT_CONTRACT.md`).
  *
- * On the wire it uses one existing core type, `P2P_PEER_ALIAS`:
- * - when the user opts in, it sends the alias frame to each peer whose data
- *   channel opens, unchanged from the contract;
+ * On the wire:
+ * - every data channel first runs the core channel-bound session handshake
+ *   (`P2P_SESSION_OFFER` / `P2P_SESSION_OPEN`, signed by each side's mesh key
+ *   and bound to the connection's DTLS fingerprints; `meshKey.ts`). The peer is
+ *   its key from then on, and nothing it sent before counts;
+ * - when the user opts in, it then sends the default identity's
+ *   `P2P_PEER_ALIAS` frame, unchanged from the contract;
  * - it records an alias frame from a peer only when the frame verifies and
  *   its body is a valid nickname, bound to the frame's signer.
  */
@@ -28,9 +32,12 @@ import {
   type PassportContractChain
 } from '../utils/passportContract';
 import { inspectFabricFrame } from '../utils/fabricPasteMessage';
+import { meshSigningKey, type MeshKeyMaterial } from './meshKey';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const core = require('../utils/loadFabricPassport');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const channelCore = require('../utils/loadFabricChannelSession');
 
 /** What the popup hands the peer about the local contract. Never the contract itself. */
 export interface LocalContractSummary {
@@ -46,7 +53,10 @@ export interface LocalContractSummary {
 }
 
 export interface MeshPeerRecord {
-  peerId: string;
+  /** The peer's x-only public key, proven by its signed session handshake: its id. */
+  pubkey: string;
+  /** The id the signaling Hub knows the channel by (not trusted). */
+  channel: string;
   connectedAt: number;
   /** Nickname from the peer's verified `P2P_PEER_ALIAS` frame. */
   alias: { name: string; author: string; at: number } | null;
@@ -54,14 +64,33 @@ export interface MeshPeerRecord {
 
 export interface PassportMeshPeerStatus {
   transport: 'webrtc';
+  /** This Passport's mesh key (x-only), or null while locked. */
+  meshKey: string | null;
   contract: { id: string; clock: number; digest: string; identity: string } | null;
   sharingAlias: string | null;
+  /** Peers whose handshake checked out, by public key. */
   peers: MeshPeerRecord[];
+  /** Channels still in the handshake. */
+  pending: number;
 }
 
 export type MeshPeerReceive =
-  | { kind: 'alias'; peerId: string; name: string; author: string }
+  /** A handshake frame: send `send`; `established` is the peer's pubkey once both sides checked out. */
+  | { kind: 'handshake'; send: Uint8Array[]; established: string | null }
+  /** The handshake failed: close the channel. */
+  | { kind: 'refused'; reason: string }
+  | { kind: 'alias'; pubkey: string; name: string; author: string }
+  /** Any other frame from an established peer: the caller may pass it on. */
+  | { kind: 'frame'; pubkey: string }
   | { kind: 'ignored'; reason: string };
+
+/** What a channel needs to run the handshake. */
+export interface MeshChannelBinding {
+  /** DTLS fingerprint of this side (from the local SDP). */
+  localFingerprint: string;
+  /** DTLS fingerprint of the peer (from the remote SDP). */
+  remoteFingerprint: string;
+}
 
 /** Most peers the record keeps (the mesh opens at most a handful). */
 export const MAX_MESH_PEER_RECORDS = 32;
@@ -115,13 +144,51 @@ function isAliasFrame (opcode: number): boolean {
   }
 }
 
+interface ChannelState {
+  session: any;
+  openedAt: number;
+  pubkey: string | null;
+}
+
+function toBytes (frames: unknown[]): Uint8Array[] {
+  return frames.map((f) => new Uint8Array(f as Uint8Array));
+}
+
+/** The 64-hex id a signaling Hub lists, when it is a key; other ids (`fabric-bridge-…`) are names. */
+function claimedKey (channel: string): string | null {
+  return /^[0-9a-f]{64}$/.test(channel) ? channel : null;
+}
+
+/**
+ * Passport's side of the WebRTC mesh. Each data channel runs the core
+ * channel-bound session handshake (`@fabric/core` `functions/channelSession`)
+ * before anything else counts: the peer is then known by the key that signed
+ * it. Frames from a channel whose handshake has not finished are dropped.
+ */
 export class PassportMeshPeer {
   private summary: LocalContractSummary | null = null;
+  private meshKey: MeshKeyMaterial | null = null;
+  private signingKey: any = null;
+  private readonly channels = new Map<string, ChannelState>();
   private readonly peers = new Map<string, MeshPeerRecord>();
   private readonly now: () => number;
 
   constructor (options: { now?: () => number } = {}) {
     this.now = options.now || (() => Date.now());
+  }
+
+  /** Sets (or clears, on lock) the mesh key. Clearing drops every channel. */
+  setMeshKey (material: MeshKeyMaterial | null): void {
+    if (material && this.meshKey && material.privateKeyHex === this.meshKey.privateKeyHex) return;
+    this.meshKey = material;
+    this.signingKey = material ? meshSigningKey(material) : null;
+    this.channels.clear();
+    this.peers.clear();
+  }
+
+  /** This Passport's peer id on the mesh (x-only mesh pubkey), or null while locked. */
+  get id (): string | null {
+    return this.meshKey ? this.meshKey.id : null;
   }
 
   /**
@@ -144,36 +211,106 @@ export class PassportMeshPeer {
     return s && s.shareAlias && s.alias ? s.alias.frame : null;
   }
 
-  /** A peer's data channel opened. Returns the frames to send it. */
-  connect (peerId: string): Uint8Array[] {
-    if (!this.peers.has(peerId)) {
-      if (this.peers.size >= MAX_MESH_PEER_RECORDS) {
-        const oldest = this.peers.keys().next().value;
-        if (oldest !== undefined) this.peers.delete(oldest);
-      }
-      this.peers.set(peerId, { peerId, connectedAt: this.now(), alias: null });
-    }
+  private greeting (): Uint8Array[] {
     const frame = this.sharedFrame();
     const bytes = frame ? frameBytes(frame) : null;
     return bytes ? [bytes] : [];
   }
 
-  disconnect (peerId: string): void {
-    this.peers.delete(peerId);
+  /**
+   * A data channel opened. Returns this side's signed `P2P_SESSION_OFFER`,
+   * or nothing when there is no mesh key (locked) or no binding.
+   */
+  open (channel: string, binding: MeshChannelBinding | null): Uint8Array[] {
+    if (!this.signingKey || !binding || !channelCore.channelSession) return [];
+    let session;
+    try {
+      session = new channelCore.channelSession.ChannelSession({
+        key: this.signingKey,
+        localFingerprint: binding.localFingerprint,
+        remoteFingerprint: binding.remoteFingerprint,
+        now: this.now
+      });
+    } catch (_) {
+      return [];
+    }
+    this.closeChannel(channel);
+    this.channels.set(channel, { session, openedAt: this.now(), pubkey: null });
+    return [new Uint8Array(session.start())];
   }
 
-  /** A binary frame from a connected peer. */
-  receive (peerId: string, data: Uint8Array): MeshPeerReceive {
-    const record = this.peers.get(peerId);
+  /** A channel closed (or was dropped). */
+  closeChannel (channel: string): void {
+    const state = this.channels.get(channel);
+    this.channels.delete(channel);
+    if (state && state.pubkey) {
+      const record = this.peers.get(state.pubkey);
+      if (record && record.channel === channel) this.peers.delete(state.pubkey);
+    }
+  }
+
+  /** The established peer on a channel, by public key, or null. */
+  peerOn (channel: string): string | null {
+    const state = this.channels.get(channel);
+    return state && state.pubkey ? state.pubkey : null;
+  }
+
+  /** A binary frame from a channel. */
+  receive (channel: string, data: Uint8Array): MeshPeerReceive {
+    const state = this.channels.get(channel);
+    if (!state) return { kind: 'ignored', reason: 'no session on this channel' };
+    const bytes = Buffer.from(data);
+    const isHandshake = channelCore.channelSession.isSessionFrame(bytes);
+
+    if (!state.pubkey) {
+      if (!isHandshake) return { kind: 'ignored', reason: 'handshake not finished' };
+      const step = state.session.receive(bytes);
+      if (step.error) {
+        this.closeChannel(channel);
+        return { kind: 'refused', reason: step.error };
+      }
+      const send = toBytes(step.send);
+      if (!step.established) return { kind: 'handshake', send, established: null };
+      const pubkey = String(state.session.remoteId);
+      const claimed = claimedKey(channel);
+      if (claimed && claimed !== pubkey) {
+        this.closeChannel(channel);
+        return { kind: 'refused', reason: 'peer signed with another key than the one it registered' };
+      }
+      const existing = this.peers.get(pubkey);
+      if (existing && existing.channel !== channel) {
+        this.closeChannel(channel);
+        return { kind: 'refused', reason: 'already connected to this peer' };
+      }
+      state.pubkey = pubkey;
+      if (this.peers.size >= MAX_MESH_PEER_RECORDS) {
+        const oldest = this.peers.keys().next().value;
+        if (oldest !== undefined) this.peers.delete(oldest);
+      }
+      this.peers.set(pubkey, { pubkey, channel, connectedAt: this.now(), alias: null });
+      return { kind: 'handshake', send: send.concat(this.greeting()), established: pubkey };
+    }
+
+    if (isHandshake) {
+      // A late `P2P_SESSION_OPEN` that crossed ours is still checked; anything else is refused.
+      const step = state.session.receive(bytes);
+      if (step.error) {
+        this.closeChannel(channel);
+        return { kind: 'refused', reason: step.error };
+      }
+      return { kind: 'handshake', send: toBytes(step.send), established: null };
+    }
+
+    const record = this.peers.get(state.pubkey);
     if (!record) return { kind: 'ignored', reason: 'unknown peer' };
     let inspected;
     try {
-      inspected = inspectFabricFrame(Buffer.from(data));
+      inspected = inspectFabricFrame(bytes);
     } catch (_) {
       return { kind: 'ignored', reason: 'unreadable frame' };
     }
     if (!inspected.ok) return { kind: 'ignored', reason: inspected.error };
-    if (!isAliasFrame(inspected.opcode)) return { kind: 'ignored', reason: 'not an alias frame' };
+    if (!isAliasFrame(inspected.opcode)) return { kind: 'frame', pubkey: record.pubkey };
     if (!inspected.verified || !inspected.author) return { kind: 'ignored', reason: 'alias frame does not verify' };
     let name: string;
     try {
@@ -183,16 +320,20 @@ export class PassportMeshPeer {
     }
     if (name !== inspected.bodyText) return { kind: 'ignored', reason: 'nickname is not trimmed' };
     record.alias = { name, author: inspected.author, at: this.now() };
-    return { kind: 'alias', peerId, name, author: inspected.author };
+    return { kind: 'alias', pubkey: record.pubkey, name, author: inspected.author };
   }
 
   status (): PassportMeshPeerStatus {
     const s = this.summary;
+    let pending = 0;
+    for (const [, state] of this.channels) if (!state.pubkey) pending += 1;
     return {
       transport: 'webrtc',
+      meshKey: this.id,
       contract: s ? { id: s.contract, clock: s.clock, digest: s.digest, identity: s.identity } : null,
       sharingAlias: s && s.shareAlias && s.alias ? s.alias.name : null,
-      peers: Array.from(this.peers.values()).map((p) => ({ ...p, alias: p.alias ? { ...p.alias } : null }))
+      peers: Array.from(this.peers.values()).map((p) => ({ ...p, alias: p.alias ? { ...p.alias } : null })),
+      pending
     };
   }
 }

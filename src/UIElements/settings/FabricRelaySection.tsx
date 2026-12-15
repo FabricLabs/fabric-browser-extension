@@ -38,6 +38,8 @@ type Props = {
   onShareAlias: (share: boolean) => void;
   /** The default identity's nickname, if it has one. */
   alias: string | null;
+  /** Settings page only: Messages and contracts. */
+  contracts?: React.ReactNode;
 };
 
 /** The mesh peer's status, as the background last stored it. */
@@ -74,7 +76,21 @@ function PeerStatus (props: { status: MeshStatus | null; relay: string }): React
           <List.Header>Passport peer</List.Header>
           <List.Description>
             {!onRelay && 'Not connected to this relay yet.'}
-            {onRelay && status && `WebRTC · ${status.open} ${status.open === 1 ? 'peer' : 'peers'} connected`}
+            {onRelay && status && `WebRTC · ${status.peers.length} ${status.peers.length === 1 ? 'peer' : 'peers'} verified`}
+            {onRelay && status && status.pending ? ` · ${status.pending} in handshake` : ''}
+          </List.Description>
+        </List.Content>
+      </List.Item>
+      <List.Item>
+        <List.Content>
+          <List.Header>Mesh key</List.Header>
+          <List.Description style={{ fontFamily: status && status.meshKey ? 'monospace' : undefined }}>
+            {status && status.meshKey
+              ? <span title={status.meshKey}>{truncateMiddle(status.meshKey, 10, 8)}</span>
+              : 'Unlock Passport: the mesh signs each connection with a key from your master.'}
+          </List.Description>
+          <List.Description style={{ marginTop: '0.25em', color: 'rgba(0, 0, 0, 0.6)', fontSize: '0.85em' }}>
+            Peers are known by the key that signs their session handshake, never by the relay&rsquo;s id for them.
           </List.Description>
         </List.Content>
       </List.Item>
@@ -94,7 +110,7 @@ function PeerStatus (props: { status: MeshStatus | null; relay: string }): React
             <List.Header>Peers by nickname</List.Header>
             <List.Description>
               {named.map((peer) => (
-                <Label key={peer.peerId} size="small" title={peer.alias!.author} style={{ margin: '0.25em 0.25em 0 0' }}>
+                <Label key={peer.pubkey} size="small" title={`Peer ${peer.pubkey}`} style={{ margin: '0.25em 0.25em 0 0' }}>
                   {peer.alias!.name}
                 </Label>
               ))}
@@ -210,6 +226,13 @@ export default function FabricRelaySection (props: Props): React.ReactElement {
           <FabricBackgroundMeshActions fabricNodes={nodes} />
         </div>
       )}
+
+      {props.contracts ? (
+        <div style={{ marginTop: '1.5em' }}>
+          <h4 style={{ margin: '0 0 0.35em' }}>Contracts</h4>
+          {props.contracts}
+        </div>
+      ) : null}
 
       <Modal open={testing} onClose={() => setTesting(false)} size="small">
         <Modal.Header>Test Fabric Relay</Modal.Header>

@@ -28,41 +28,52 @@ export async function readExtensionLocalStorage (extensionPage: {
   );
 }
 
-export async function clearMeshHubRegistration (context: BrowserContext, extensionId: string): Promise<void> {
+/**
+ * The extension's private key-value store (`src/utils/privateStore.ts`):
+ * IndexedDB on the extension origin, where the mesh registration lives. Run
+ * on an extension page; `op` is `get` or `delete`.
+ */
+async function privateStoreOp (
+  context: BrowserContext,
+  extensionId: string,
+  op: 'get' | 'delete',
+  key: string
+): Promise<unknown> {
   const page = await context.newPage();
   try {
     await page.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.evaluate(
-      (key) =>
-        new Promise<void>((resolve, reject) => {
-          try {
-            chrome.storage.local.remove(key, () => {
-              const err = chrome.runtime.lastError;
-              if (err) reject(new Error(err.message));
-              else resolve();
-            });
-          } catch (e) {
-            reject(e);
-          }
+    return await page.evaluate(
+      ({ op, key }) =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open('fabric-passport-private', 1);
+          open.onupgradeneeded = () => {
+            if (!open.result.objectStoreNames.contains('kv')) open.result.createObjectStore('kv');
+          };
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const store = db.transaction('kv', op === 'get' ? 'readonly' : 'readwrite').objectStore('kv');
+            const req = op === 'get' ? store.get(key) : store.delete(key);
+            req.onsuccess = () => { db.close(); resolve(op === 'get' ? req.result : undefined); };
+            req.onerror = () => { db.close(); reject(req.error); };
+          };
         }),
-      FABRIC_MESH_HUB_REGISTRATION_KEY
+      { op, key }
     );
   } finally {
     await page.close();
   }
 }
 
+export async function clearMeshHubRegistration (context: BrowserContext, extensionId: string): Promise<void> {
+  await privateStoreOp(context, extensionId, 'delete', FABRIC_MESH_HUB_REGISTRATION_KEY);
+}
+
+/** The mesh Hub registration Passport keeps in its private store, or undefined. */
 export async function readMeshHubRegistration (
   context: BrowserContext,
   extensionId: string
 ): Promise<Record<string, unknown> | undefined> {
-  const page = await context.newPage();
-  try {
-    await page.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    const all = await readExtensionLocalStorage(page);
-    const raw = all[FABRIC_MESH_HUB_REGISTRATION_KEY];
-    return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined;
-  } finally {
-    await page.close();
-  }
+  const raw = await privateStoreOp(context, extensionId, 'get', FABRIC_MESH_HUB_REGISTRATION_KEY);
+  return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined;
 }

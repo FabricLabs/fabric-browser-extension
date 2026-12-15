@@ -7,7 +7,7 @@
  */
 
 import { test, expect } from './extension.fixtures';
-import { loginWithTestMnemonic } from './helpers/popupAuth';
+import { loginWithTestMnemonic, openExtensionPopup, openMessages } from './helpers/popupAuth';
 
 test.describe('@fabric/passport operator journey (chained)', () => {
   test.describe.configure({ timeout: 180000 });
@@ -28,8 +28,8 @@ test.describe('@fabric/passport operator journey (chained)', () => {
       await page.getByRole('button', { name: /^Back$/ }).click();
       await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
 
-      await page.getByRole('button', { name: /^Messages/ }).click();
-      await expect(page.locator('.message .header').filter({ hasText: /^Messages$/ })).toBeVisible();
+      // Messages live on the Settings page.
+      await openMessages(page, extensionId);
       await page.getByRole('button', { name: /^Import$/ }).click();
       await expect(page.locator('.message .header').filter({ hasText: /^Import Message$/ })).toBeVisible();
       await page.getByRole('button', { name: /^Go back$/i }).click();
@@ -40,7 +40,9 @@ test.describe('@fabric/passport operator journey (chained)', () => {
       await page.getByRole('button', { name: /^Go back$/i }).click();
       await expect(page.locator('.message .header').filter({ hasText: /^Messages$/ })).toBeVisible();
       await page.getByRole('button', { name: /^Go back$/i }).click();
-      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Contracts' })).toBeVisible();
+      await openExtensionPopup(page, extensionId);
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible({ timeout: 20000 });
 
       await page.getByRole('button', { name: /^Settings$/ }).click();
       await page.getByRole('button', { name: 'Fabric', exact: true }).click();

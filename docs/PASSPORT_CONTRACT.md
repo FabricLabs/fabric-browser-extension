@@ -2,7 +2,7 @@
 
 Status: **draft**. This is the first part of the spec, implemented in `src/utils/passportContract.ts`.
 
-A Passport contract is one signed Fabric chain per seed, kept on the device that holds the seed. It is Passport's local **Statechain**, and the **Messages** view shows it as an audit trail. It records:
+A Passport contract is one signed Fabric chain per seed, kept on the device that holds the seed. It is Passport's local **Statechain**, and the **Messages** view (Settings page → Fabric → Contracts; not in the popup) shows it as an audit trail. The same section lists the other contracts Passport has a part in: federations it was invited to and application contracts its held messages name (`src/utils/contractIndex.ts`). It records:
 
 - which accounts the seed has opened;
 - what each account is called;

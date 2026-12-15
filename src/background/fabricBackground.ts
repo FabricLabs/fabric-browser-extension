@@ -11,6 +11,7 @@ import { handleFabricRuntimeMessage } from './fabricBackgroundRuntimeMessages';
 import { forgetParticipant, registerDelegationBackground } from './delegation';
 import { readFabricActivityMs } from '../utils/fabricActivityStorage';
 import { forgetMaster, PASSPORT_MASTER_SESSION_KEY } from '../utils/passportVault';
+import { deriveMeshKey, meshHandshakeAvailable, type MeshKeyMaterial } from '../fabric/meshKey';
 import { dropSignInsOnLock, dropTabPending } from './fabricSiteLoginRuntime';
 import { initIdentityOutband } from './identityOutband';
 import { swallowNonFatal } from '../utils/nonFatal';
@@ -114,10 +115,28 @@ async function readLocalContractSummary (): Promise<unknown> {
   }
 }
 
+/**
+ * The mesh key of the unlocked master, or null while locked. It never leaves
+ * the extension: the offscreen document keeps it in memory to sign the WebRTC
+ * session handshake (`src/fabric/meshKey.ts`).
+ */
+async function readMeshKey (): Promise<MeshKeyMaterial | null> {
+  try {
+    if (!chrome.storage.session || !meshHandshakeAvailable()) return null;
+    const got = await chrome.storage.session.get(PASSPORT_MASTER_SESSION_KEY);
+    const master = got[PASSPORT_MASTER_SESSION_KEY];
+    return typeof master === 'string' && master ? deriveMeshKey(master) : null;
+  } catch (err: unknown) {
+    swallowNonFatal('mesh-key', err);
+    return null;
+  }
+}
+
 async function syncMeshFromStorage (): Promise<void> {
   try {
     const hub = await extractMeshHubAddress();
     await ensureOffscreenDocument();
+    postToMesh({ type: 'SET_MESH_KEY', key: await readMeshKey() });
     postToMesh({ type: 'SET_LOCAL_CONTRACT', summary: await readLocalContractSummary() });
     if (hub) postToMesh({ type: 'START_MESH', hubAddress: hub });
     else postToMesh({ type: 'STOP_MESH' });
@@ -210,6 +229,7 @@ export function registerFabricBackground (): void {
       const summary = changes[FABRIC_MESH_LOCAL_CONTRACT_KEY];
       if (summary) postToMesh({ type: 'SET_LOCAL_CONTRACT', summary: summary.newValue ?? null });
       const master = changes[PASSPORT_MASTER_SESSION_KEY];
+      if (master) void readMeshKey().then((key) => postToMesh({ type: 'SET_MESH_KEY', key }));
       if (!master || (typeof master.newValue === 'string' && master.newValue)) return;
       void chrome.storage.session.remove(FABRIC_MESH_LOCAL_CONTRACT_KEY)
         .catch((err: unknown) => swallowNonFatal('mesh-local-contract-lock', err));
