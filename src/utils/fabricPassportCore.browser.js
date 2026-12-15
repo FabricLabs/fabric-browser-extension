@@ -1,9 +1,9 @@
 'use strict';
 
 /** Browser build of `loadFabricPassport.js`; `fabric-passport-core` is a webpack alias for the core root. */
-const messageFabricUri = require('./messageFabricUri');
 const Key = require('fabric-passport-core/types/key');
 const Message = require('fabric-passport-core/types/message');
+const messageFabricUri = require('./messageFabricUri');
 
 module.exports = {
   passport: require('fabric-passport-core/types/passport'),

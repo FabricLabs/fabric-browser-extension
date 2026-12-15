@@ -120,8 +120,7 @@ export function peerSites (entry: PeerEntry): LinkedSite[] {
     site.last = maxTime(site.last, link.last);
     sites.set(origin, site);
   }
-  return [...sites.values()].sort((a, b) =>
-    (b.sessions ? 1 : 0) - (a.sessions ? 1 : 0) ||
+  return [...sites.values()].sort((a, b) => (b.sessions ? 1 : 0) - (a.sessions ? 1 : 0) ||
     (b.last || 0) - (a.last || 0) ||
     a.host.localeCompare(b.host));
 }
@@ -144,7 +143,9 @@ export function identityOptions (book: PeerEntry[], identities: LinkedSitesIdent
     const id = identityGroupId(account, network);
     let o = options.get(id);
     if (!o) {
-      o = { id, account, network, label: `Account #${account}`, loaded: false, count: 0 };
+      o = {
+        id, account, network, label: `Account #${account}`, loaded: false, count: 0
+      };
       options.set(id, o);
     }
     return o;
@@ -164,8 +165,7 @@ export function identityOptions (book: PeerEntry[], identities: LinkedSitesIdent
     if (unattributed(entry)) older += 1;
   }
   return {
-    options: [...options.values()].sort((a, b) =>
-      (b.loaded ? 1 : 0) - (a.loaded ? 1 : 0) ||
+    options: [...options.values()].sort((a, b) => (b.loaded ? 1 : 0) - (a.loaded ? 1 : 0) ||
       a.network.localeCompare(b.network) ||
       a.account - b.account),
     unattributed: older

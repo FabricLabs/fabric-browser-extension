@@ -9,9 +9,12 @@
  * - Coins: the account's unspent outputs as the Fabric node's xpub scan
  *   reports them (`POST /services/bitcoin/xpub/utxos`). Each carries its
  *   descriptor, whose key origin gives the derivation path to sign with.
- * - A plan picks coins (the user's, or largest first), adds change back to
- *   the account's change chain (`…/1/i`), and prices it at a fee rate. The
- *   screen shows the plan before anything is signed.
+ * - A plan picks coins (the user's, or automatically: an exact no-change
+ *   match first, else largest first; whole addresses at a time; confirmed
+ *   before unconfirmed; never coins a pending payment holds or coins worth
+ *   less than their fee), adds change to a fresh index on the account's
+ *   change chain (`…/1/i`), and prices it at a fee rate. The screen shows the
+ *   plan before anything is signed.
  * - Signing derives each input's key from the master, checks it against the
  *   coin's script, signs a PSBT, and finalizes it. Only native SegWit
  *   (P2WPKH) coins are spent here.
@@ -215,10 +218,10 @@ export function readWalletUtxos (rows: unknown, network: string): WalletUtxo[] {
   if (!Array.isArray(rows)) return [];
   const out: WalletUtxo[] = [];
   for (const r of rows as Array<Record<string, unknown>>) {
-    const txid = String(r && r.txid || '').toLowerCase();
+    const txid = String((r && r.txid) || '').toLowerCase();
     const vout = Number(r && r.vout);
-    const sats = r && r.amountSats != null ? Number(r.amountSats) : Math.round(Number(r && r.amount || 0) * SATS_PER_BTC);
-    const spk = String(r && r.scriptPubKey || '').toLowerCase();
+    const sats = r && r.amountSats != null ? Number(r.amountSats) : Math.round(Number((r && r.amount) || 0) * SATS_PER_BTC);
+    const spk = String((r && r.scriptPubKey) || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(txid) || !Number.isInteger(vout) || vout < 0 || !Number.isSafeInteger(sats) || sats <= 0 || !/^([0-9a-f]{2})+$/.test(spk)) continue;
     const desc = String(r.desc || '');
     const script = r.script === 'pkh' || /^pkh\(/i.test(desc) ? 'pkh' : 'wpkh';
@@ -267,22 +270,180 @@ export interface PaymentPlan {
   dustToFee: number;
   sendMax: boolean;
   coinControl: boolean;
+  /**
+   * How the coins were picked: `exact` (a set that pays without change),
+   * `largest-first`, `manual` (coin control), or `max` (send everything).
+   */
+  strategy: 'exact' | 'largest-first' | 'manual' | 'max';
   warnings: string[];
 }
 
 export type PlanResult = { ok: true; plan: PaymentPlan } | { ok: false; error: string };
 
+/** Vbytes one P2WPKH input adds (67.75, rounded up). */
+export const P2WPKH_INPUT_VBYTES = 68;
+/** Most branches the exact-match search walks before it gives up. */
+const EXACT_MATCH_MAX_TRIES = 100_000;
+
 /** Estimated vsize of a P2WPKH-input transaction paying `scripts`. */
 export function estimateVsize (inputs: number, outputScripts: Buffer[]): number {
   // 10.5 vbytes overhead (with segwit marker/flag), 68 per P2WPKH input (67.75 rounded up).
   const outs = outputScripts.reduce((n, s) => n + 8 + 1 + s.length, 0);
-  return Math.ceil(10.5 + 68 * inputs + outs);
+  return Math.ceil(10.5 + P2WPKH_INPUT_VBYTES * inputs + outs);
+}
+
+function feeFor (inputs: number, outputScripts: Buffer[], feeRate: number): number {
+  return Math.ceil(estimateVsize(inputs, outputScripts) * feeRate);
+}
+
+/**
+ * Sats from a whole-sats form field. Blank is `null` (no amount). Anything but
+ * digits is refused, so `1e3` or `1000e1` never becomes a different amount.
+ */
+export function parseSatsInput (value: string): { ok: true; sats: number | null } | { ok: false; error: string } {
+  const v = String(value ?? '').trim();
+  if (!v) return { ok: true, sats: null };
+  if (!/^\d+$/.test(v)) return { ok: false, error: 'Enter the amount as a whole number of sats (digits only).' };
+  const sats = Number(v);
+  if (!Number.isSafeInteger(sats) || sats <= 0) return { ok: false, error: 'Enter an amount above zero.' };
+  if (sats > MAX_SATS) return { ok: false, error: 'That is more than 21 million bitcoin.' };
+  return { ok: true, sats };
+}
+
+/** Whether a coin is worth more than the fee to spend it at `feeRate`. */
+export function isEconomical (coin: { amountSats: number }, feeRate: number): boolean {
+  return coin.amountSats > Math.ceil(P2WPKH_INPUT_VBYTES * feeRate);
+}
+
+/**
+ * Coins paid to one script. Automatic selection spends a group whole: coins
+ * at a reused address leave together, so one payment never reveals the key
+ * while leaving more coins behind it to be linked later.
+ */
+export interface CoinGroup {
+  scriptPubKey: string;
+  coins: WalletUtxo[];
+  valueSats: number;
+  /** Every coin in the group is confirmed. */
+  confirmed: boolean;
+}
+
+export function groupByScript (coins: WalletUtxo[]): CoinGroup[] {
+  const groups = new Map<string, CoinGroup>();
+  for (const u of coins) {
+    const g = groups.get(u.scriptPubKey) || {
+      scriptPubKey: u.scriptPubKey, coins: [], valueSats: 0, confirmed: true
+    };
+    g.coins.push(u);
+    g.valueSats += u.amountSats;
+    if (u.height == null) g.confirmed = false;
+    groups.set(u.scriptPubKey, g);
+  }
+  return [...groups.values()];
+}
+
+function effectiveValue (g: CoinGroup, feeRate: number): number {
+  return g.valueSats - g.coins.length * P2WPKH_INPUT_VBYTES * feeRate;
+}
+
+/**
+ * Exact match (branch and bound, as in Bitcoin Core): groups whose value after
+ * their input fees lands in `[target, target + costOfChange]`, so the payment
+ * needs no change output. The lowest excess wins; `null` when no set fits
+ * within the search limit.
+ */
+export function selectExactMatch (groups: CoinGroup[], target: number, costOfChange: number, feeRate: number): CoinGroup[] | null {
+  const items = groups
+    .map((g) => ({ g, eff: effectiveValue(g, feeRate) }))
+    .filter((x) => x.eff > 0)
+    .sort((a, b) => b.eff - a.eff);
+  const rest: number[] = new Array(items.length + 1).fill(0);
+  for (let i = items.length - 1; i >= 0; i--) rest[i] = rest[i + 1] + items[i].eff;
+
+  let best: number[] | null = null;
+  let bestExcess = Infinity;
+  let tries = 0;
+  const picked: number[] = [];
+  const walk = (i: number, sum: number): void => {
+    tries += 1;
+    if (tries > EXACT_MATCH_MAX_TRIES || sum > target + costOfChange) return;
+    if (sum >= target) {
+      if (sum - target < bestExcess) {
+        bestExcess = sum - target;
+        best = picked.slice();
+      }
+      return;
+    }
+    if (i >= items.length || sum + rest[i] < target) return;
+    picked.push(i);
+    walk(i + 1, sum + items[i].eff);
+    picked.pop();
+    // Leaving out a group worth the same as one just left out finds nothing new.
+    let next = i + 1;
+    while (next < items.length && items[next].eff === items[i].eff) next += 1;
+    walk(next, sum);
+  };
+  walk(0, 0);
+  const found = best as number[] | null;
+  return found ? found.map((i) => items[i].g) : null;
+}
+
+interface Selection {
+  coins: WalletUtxo[];
+  noChange: boolean;
+  strategy: 'exact' | 'largest-first';
+}
+
+/** Pick coins from one tier of groups, or null when they cannot pay. */
+function selectFrom (groups: CoinGroup[], amount: number, feeRate: number, recipient: Buffer, changeScript: Buffer): Selection | null {
+  const changeOutputFee = (8 + 1 + changeScript.length) * feeRate;
+  const costOfChange = changeOutputFee + P2WPKH_INPUT_VBYTES * feeRate;
+  const target = amount + (estimateVsize(0, [recipient]) * feeRate);
+
+  const exact = selectExactMatch(groups, target, costOfChange, feeRate);
+  if (exact) {
+    const coins = exact.flatMap((g) => g.coins);
+    const inputSats = coins.reduce((n, u) => n + u.amountSats, 0);
+    // Effective values round fees down; check with the fee that will be paid.
+    if (inputSats >= amount + feeFor(coins.length, [recipient], feeRate)) return { coins, noChange: true, strategy: 'exact' };
+  }
+
+  const ordered = groups.slice().sort((a, b) => effectiveValue(b, feeRate) - effectiveValue(a, feeRate));
+  const coins: WalletUtxo[] = [];
+  let inputSats = 0;
+  let fundedWithoutChange: { coins: WalletUtxo[]; excess: number } | null = null;
+  for (const g of ordered) {
+    coins.push(...g.coins);
+    inputSats += g.valueSats;
+    const change = inputSats - amount - feeFor(coins.length, [recipient, changeScript], feeRate);
+    if (change >= DUST_SATS) {
+      // A smaller set already paid without change, for no more than change would cost: keep it.
+      if (fundedWithoutChange && fundedWithoutChange.excess <= costOfChange) {
+        return { coins: fundedWithoutChange.coins, noChange: true, strategy: 'largest-first' };
+      }
+      return { coins: coins.slice(), noChange: false, strategy: 'largest-first' };
+    }
+    const excess = inputSats - amount - feeFor(coins.length, [recipient], feeRate);
+    if (excess >= 0 && !fundedWithoutChange) fundedWithoutChange = { coins: coins.slice(), excess };
+  }
+  return fundedWithoutChange ? { coins: fundedWithoutChange.coins, noChange: true, strategy: 'largest-first' } : null;
+}
+
+function plural (n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 /**
  * Pick coins and work out change and fee.
- * @param opts.selected Coin ids (`txid:vout`) the user chose; none = automatic (largest first).
+ *
+ * Automatic selection leaves out coins held by a payment still pending
+ * (`reserved`) and coins worth less than the fee to spend them, spends every
+ * coin at an address together, prefers confirmed coins, and looks for a set
+ * that pays with no change before falling back to largest first.
+ * @param opts.selected Coin ids (`txid:vout`) the user chose; none = automatic.
  * @param opts.sendMax Send everything in the chosen coins (all spendable coins when none chosen), no change.
+ * @param opts.reserved Coin ids already spent by a payment Passport sent that has not confirmed.
+ * @param opts.ownAddresses This account's addresses, to warn about paying itself.
  */
 export function planPayment (opts: {
   network: string;
@@ -293,25 +454,55 @@ export function planPayment (opts: {
   sendMax?: boolean;
   feeRate: number;
   changeAddress: string;
+  reserved?: string[];
+  ownAddresses?: string[];
 }): PlanResult {
   const { network } = opts;
-  const recipient = addressScript(opts.address, network);
+  const address = String(opts.address || '').trim();
+  const recipient = addressScript(address, network);
   if (!recipient) return { ok: false, error: 'Enter a valid address for this network.' };
   const feeRate = Number(opts.feeRate);
   if (!Number.isFinite(feeRate) || feeRate < 1) return { ok: false, error: 'The fee rate must be at least 1 sat/vB.' };
   if (feeRate > MAX_FEE_RATE) return { ok: false, error: `The fee rate is above ${MAX_FEE_RATE} sat/vB.` };
   const changeScript = addressScript(opts.changeAddress, network);
   if (!changeScript) return { ok: false, error: 'Could not derive a change address.' };
+  if (changeScript.equals(recipient)) return { ok: false, error: 'The change address is the address you are paying; Passport will not reuse it.' };
 
-  const chosen = new Set((opts.selected || []).map((s) => s.toLowerCase()));
+  const reserved = new Set((opts.reserved || []).map((s) => String(s).toLowerCase()));
+  const chosen = new Set((opts.selected || []).map((s) => String(s).toLowerCase()));
   const coinControl = chosen.size > 0;
   const spendable = opts.utxos.filter((u) => u.spendable);
-  const pool = coinControl ? spendable.filter((u) => chosen.has(utxoId(u))) : spendable.slice().sort((a, b) => b.amountSats - a.amountSats);
-  if (coinControl && pool.length !== chosen.size) return { ok: false, error: 'Some chosen coins cannot be spent here.' };
+  const warnings: string[] = [];
+
+  const own = new Set((opts.ownAddresses || []).map((a) => String(a).toLowerCase()));
+  if (own.has(address.toLowerCase())) warnings.push('This pays an address of this same account.');
+
+  let pool: WalletUtxo[];
+  if (coinControl) {
+    pool = spendable.filter((u) => chosen.has(utxoId(u)));
+    if (pool.length !== chosen.size) return { ok: false, error: 'Some chosen coins cannot be spent here.' };
+    const held = pool.filter((u) => reserved.has(utxoId(u))).length;
+    if (held) return { ok: false, error: `${plural(held, 'chosen coin is', 'chosen coins are')} already spent by a payment you sent that has not confirmed.` };
+    const scripts = new Set(pool.map((u) => u.scriptPubKey));
+    const leftBehind = spendable.filter((u) => scripts.has(u.scriptPubKey) && !chosen.has(utxoId(u)) && !reserved.has(utxoId(u))).length;
+    if (leftBehind) {
+      warnings.push(`${plural(leftBehind, 'other coin stays', 'other coins stay')} at an address you are spending from; spending ${leftBehind === 1 ? 'it' : 'them'} later links the two payments.`);
+    }
+  } else {
+    const free = spendable.filter((u) => !reserved.has(utxoId(u)));
+    const held = spendable.length - free.length;
+    pool = free.filter((u) => isEconomical(u, feeRate));
+    const small = free.length - pool.length;
+    if (held) warnings.push(`${plural(held, 'coin is', 'coins are')} held for a payment you sent that has not confirmed.`);
+    if (small) warnings.push(`${plural(small, 'coin is', 'coins are')} worth less than the fee to spend ${small === 1 ? 'it' : 'them'} at this rate and ${small === 1 ? 'was' : 'were'} left out.`);
+    if (!pool.length) {
+      if (spendable.length && !free.length) return { ok: false, error: 'Every coin is held for a payment you sent that has not confirmed yet.' };
+      if (free.length) return { ok: false, error: 'Every coin is worth less than the fee to spend it at this rate.' };
+    }
+  }
   if (!pool.length) return { ok: false, error: 'There are no coins to spend.' };
 
   const sendMax = !!opts.sendMax;
-  const warnings: string[] = [];
   if (sendMax) {
     const inputSats = pool.reduce((n, u) => n + u.amountSats, 0);
     const vsize = estimateVsize(pool.length, [recipient]);
@@ -320,36 +511,59 @@ export function planPayment (opts: {
     if (sendSats < DUST_SATS) return { ok: false, error: 'After the fee there is nothing left to send.' };
     return {
       ok: true,
-      plan: finish({ network, inputs: pool, outputs: [{ address: opts.address.trim(), amountSats: sendSats, role: 'recipient' }], inputSats, sendSats, changeSats: 0, feeSats, feeRate, vsize, dustToFee: 0, sendMax, coinControl, warnings })
+      plan: finish({
+        network, inputs: pool, outputs: [{ address, amountSats: sendSats, role: 'recipient' }], inputSats, sendSats, changeSats: 0, feeSats, feeRate, vsize, dustToFee: 0, sendMax, coinControl, strategy: 'max', warnings
+      })
     };
   }
 
   const amount = Number(opts.amountSats);
   if (!Number.isSafeInteger(amount) || amount <= 0) return { ok: false, error: 'Enter an amount.' };
+  if (amount > MAX_SATS) return { ok: false, error: 'That is more than 21 million bitcoin.' };
   if (amount < DUST_SATS) return { ok: false, error: `The amount is below the ${DUST_SATS}-sat dust limit.` };
 
-  const inputs: WalletUtxo[] = [];
-  let inputSats = 0;
-  for (const u of pool) {
-    if (!coinControl && inputSats >= amount + Math.ceil(estimateVsize(inputs.length, [recipient, changeScript]) * feeRate)) break;
-    inputs.push(u);
-    inputSats += u.amountSats;
+  let inputs: WalletUtxo[];
+  let noChange = false;
+  let strategy: PaymentPlan['strategy'] = 'manual';
+  if (coinControl) {
+    inputs = pool;
+  } else {
+    const groups = groupByScript(pool);
+    const confirmed = groups.filter((g) => g.confirmed);
+    const tiers = confirmed.length && confirmed.length < groups.length ? [confirmed, groups] : [groups];
+    let picked: Selection | null = null;
+    for (const tier of tiers) {
+      picked = selectFrom(tier, amount, feeRate, recipient, changeScript);
+      if (picked) break;
+    }
+    if (!picked) {
+      const have = pool.reduce((n, u) => n + u.amountSats, 0);
+      const need = amount + feeFor(pool.length, [recipient], feeRate);
+      return { ok: false, error: `Not enough funds: ${have.toLocaleString('en-US')} sats available, ${need.toLocaleString('en-US')} needed with the fee.` };
+    }
+    inputs = picked.coins;
+    noChange = picked.noChange;
+    strategy = picked.strategy;
   }
-  const withChange = Math.ceil(estimateVsize(inputs.length, [recipient, changeScript]) * feeRate);
-  const noChange = Math.ceil(estimateVsize(inputs.length, [recipient]) * feeRate);
-  if (inputSats < amount + noChange) {
-    const have = inputSats;
-    return { ok: false, error: `Not enough funds: ${have.toLocaleString('en-US')} sats ${coinControl ? 'in the chosen coins' : 'available'}, ${(amount + noChange).toLocaleString('en-US')} needed with the fee.` };
+
+  const changeHex = changeScript.toString('hex');
+  if (inputs.some((u) => u.scriptPubKey === changeHex)) return { ok: false, error: 'The change address already holds coins; Passport will not reuse it.' };
+
+  const inputSats = inputs.reduce((n, u) => n + u.amountSats, 0);
+  const withChange = feeFor(inputs.length, [recipient, changeScript], feeRate);
+  const noChangeFee = feeFor(inputs.length, [recipient], feeRate);
+  if (inputSats < amount + noChangeFee) {
+    return { ok: false, error: `Not enough funds: ${inputSats.toLocaleString('en-US')} sats in the chosen coins, ${(amount + noChangeFee).toLocaleString('en-US')} needed with the fee.` };
   }
   const change = inputSats - amount - withChange;
-  if (change >= DUST_SATS) {
+  if (!noChange && change >= DUST_SATS) {
     return {
       ok: true,
       plan: finish({
         network,
         inputs,
         outputs: [
-          { address: opts.address.trim(), amountSats: amount, role: 'recipient' },
+          { address, amountSats: amount, role: 'recipient' },
           { address: opts.changeAddress, amountSats: change, role: 'change' }
         ],
         inputSats,
@@ -361,6 +575,7 @@ export function planPayment (opts: {
         dustToFee: 0,
         sendMax,
         coinControl,
+        strategy,
         warnings
       })
     };
@@ -371,16 +586,17 @@ export function planPayment (opts: {
     plan: finish({
       network,
       inputs,
-      outputs: [{ address: opts.address.trim(), amountSats: amount, role: 'recipient' }],
+      outputs: [{ address, amountSats: amount, role: 'recipient' }],
       inputSats,
       sendSats: amount,
       changeSats: 0,
       feeSats: fee,
       feeRate,
       vsize: estimateVsize(inputs.length, [recipient]),
-      dustToFee: fee - noChange,
+      dustToFee: fee - noChangeFee,
       sendMax,
       coinControl,
+      strategy,
       warnings
     })
   };
@@ -392,7 +608,7 @@ function finish (plan: PaymentPlan): PaymentPlan {
   }
   if (plan.dustToFee > 0) plan.warnings.push(`${plan.dustToFee} sats of change is too small to keep and goes to the fee.`);
   const unconfirmed = plan.inputs.filter((u) => u.height == null).length;
-  if (unconfirmed) plan.warnings.push(`${unconfirmed} coin${unconfirmed === 1 ? ' is' : 's are'} not confirmed yet.`);
+  if (unconfirmed) plan.warnings.push(`${plural(unconfirmed, 'coin is', 'coins are')} not confirmed yet.`);
   return plan;
 }
 
@@ -445,5 +661,7 @@ export function signPayment (plan: PaymentPlan, master: string, accountPaths: { 
   const feeSats = plan.inputSats - outSats;
   if (feeSats !== plan.feeSats) throw new Error('The signed fee differs from the plan.');
   const vsize = tx.virtualSize();
-  return { hex: tx.toHex(), txid: tx.getId(), vsize, feeSats, feeRate: Math.round((feeSats / vsize) * 100) / 100 };
+  return {
+    hex: tx.toHex(), txid: tx.getId(), vsize, feeSats, feeRate: Math.round((feeSats / vsize) * 100) / 100
+  };
 }

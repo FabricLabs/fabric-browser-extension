@@ -202,7 +202,9 @@ function derive (master: string, pair: AccountPair) {
 export function passportMasterInfo (master: string): { pubkey: string; fingerprint: string } {
   const c = need();
   const root = new c.Key({ xprv: c.accountKeys.normalizeMasterXprv(master) });
-  const fp = Number(root.master && root.master.fingerprint) >>> 0;
+  // As an unsigned 32-bit number, the way BIP32 writes fingerprints.
+  const raw = Number(root.master && root.master.fingerprint);
+  const fp = Number.isFinite(raw) ? ((Math.trunc(raw) % 0x100000000) + 0x100000000) % 0x100000000 : 0;
   return { pubkey: String(root.pubkey).toLowerCase(), fingerprint: fp.toString(16).padStart(8, '0') };
 }
 
@@ -432,7 +434,9 @@ export function patchesFor (content: PassportContractContent, body: Record<strin
     }
     case 'CREATE_MESSAGE': {
       const m = body.message || {};
-      const record: CreatedMessageRecord = { id: String(m.id), uri: String(m.uri), type: String(m.type), by: String(m.by), at: String(body.at) };
+      const record: CreatedMessageRecord = {
+        id: String(m.id), uri: String(m.uri), type: String(m.type), by: String(m.by), at: String(body.at)
+      };
       return [{ op: 'add', path: `/created/${record.id}`, value: record }];
     }
     case 'ADOPT_MESSAGE': {
@@ -495,9 +499,13 @@ function append (
     throw new Error(`Your Passport contract holds ${PASSPORT_CONTRACT_MAX_FRAMES} entries, its limit.`);
   }
   const at = new Date(now).toISOString();
-  const draft = { contract: chain.contract, type, v: PASSPORT_CONTRACT_VERSION, at, ...fields };
+  const draft = {
+    contract: chain.contract, type, v: PASSPORT_CONTRACT_VERSION, at, ...fields
+  };
   const result = apply(chain.state, patchesFor(chain.state.content, draft));
-  const body = { ...draft, clock: result.state.clock, basis: result.basisDigest, digest: result.newDigest };
+  const body = {
+    ...draft, clock: result.state.clock, basis: result.basisDigest, digest: result.newDigest
+  };
   const message = c.Message.fromLegacyBody('CONTRACT_MESSAGE', body);
   message.parent = chain.head;
   message.signWithKey(derive(master, DEFAULT_IDENTITY).identity.key);
@@ -507,7 +515,9 @@ function append (
     ...chain,
     head: id,
     state: result.state,
-    frames: chain.frames.concat({ id, uri, type, clock: result.state.clock, digest: result.newDigest, at, ...meta })
+    frames: chain.frames.concat({
+      id, uri, type, clock: result.state.clock, digest: result.newDigest, at, ...meta
+    })
   };
 }
 
@@ -545,7 +555,9 @@ export function setAccountAlias (
   if (record.alias && record.alias.name === alias) return chain;
   const frame = buildAliasFrame(master, pair, alias);
   return append(chain, master, 'SET_ALIAS', {
-    alias: { account: record.account, network: record.network, name: alias, frame }
+    alias: {
+      account: record.account, network: record.network, name: alias, frame
+    }
   }, { summary: `Account #${record.account} on ${record.network} nicknamed “${alias}”`, pair: pairId(record) }, now);
 }
 
@@ -560,13 +572,15 @@ export function recordCreatedMessage (
   const id = idOfUri(created.uri);
   if (chain.state.content.created && chain.state.content.created[id]) return chain;
   return append(chain, master, 'CREATE_MESSAGE', {
-    message: { id, uri: created.uri, type: created.type, by: pairId(by) }
+    message: {
+      id, uri: created.uri, type: created.type, by: pairId(by)
+    }
   }, { summary: `Created a ${created.type}`, subject: id, pair: pairId(by) }, now);
 }
 
 export function listMessages (chain: PassportContractChain): StatechainMessageRecord[] {
   const messages = chain.state.content.messages || {};
-  return Object.values(messages).sort((a, b) => (a.adoptedAt < b.adoptedAt ? 1 : a.adoptedAt > b.adoptedAt ? -1 : 0));
+  return Object.values(messages).sort((a, b) => String(b.adoptedAt).localeCompare(String(a.adoptedAt)));
 }
 
 export function hasMessage (chain: PassportContractChain, id: string): boolean {
@@ -669,7 +683,8 @@ export function linkPeer (chain: PassportContractChain, master: string, input: P
   const existing = chain.state.content.peers && chain.state.content.peers[id];
   if (existing && existing.links[peerLinkId(link)]) return chain;
   const who = input.label || input.origin || (key ? `peer ${key.slice(0, 8)}…` : 'a peer');
-  const shown = input.identity === 'main' ? 'main identity' : input.identity === 'pairwise' ? 'own identity for it' : 'a linked signer';
+  const SHOWN: Record<string, string> = { main: 'main identity', pairwise: 'own identity for it' };
+  const shown = SHOWN[input.identity] || 'a linked signer';
   const verb = input.kind === 'relay' ? 'Registered with' : 'Signed in to';
   return append(chain, master, 'LINK_PEER', { peer: { id, key, ...link } }, {
     summary: `${verb} ${who} (${shown}, ${input.network}:${input.account})`,

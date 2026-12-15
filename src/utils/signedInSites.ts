@@ -53,7 +53,7 @@ export function withSiteSignIn (
     next.network = details.network;
     next.pubkey = details.pubkey || null;
   }
-  const all = Object.assign({}, sites, { [origin]: next });
+  const all = { ...sites, [origin]: next };
   return Object.fromEntries(Object.entries(all).sort((a, b) => b[1].last - a[1].last).slice(0, MAX_SITES));
 }
 

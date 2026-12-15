@@ -215,7 +215,12 @@ export function readPeerConnectRequest (m: Record<string, unknown>, origin: stri
   }
   const asked = Array.isArray(m.request) ? m.request.map(String) : [];
   const request = (['wallet', 'cosigner'] as PassportDisclosure[]).filter((d) => asked.includes(d));
-  return { ok: true, connect: { endpoints, peer, request, purpose: sanitizeSitePurpose(m.purpose) } };
+  return {
+    ok: true,
+    connect: {
+      endpoints, peer, request, purpose: sanitizeSitePurpose(m.purpose)
+    }
+  };
 }
 
 /**
@@ -378,6 +383,8 @@ export function describeDisclosures (disclose: readonly string[]): string[] {
 /** Longest site-supplied purpose text a prompt shows. */
 export const MAX_SITE_PURPOSE_CHARS = 140;
 
+// Control, invisible, and bidi-reordering characters on purpose: they are what gets stripped.
+// eslint-disable-next-line no-control-regex, no-misleading-character-class
 const HIDDEN_OR_REORDERING = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g;
 
 /**

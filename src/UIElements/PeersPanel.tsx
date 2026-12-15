@@ -166,9 +166,13 @@ export default function PeersPanel (props: PeersPanelProps): React.ReactElement 
     if (el && typeof (el as HTMLElement).scrollIntoView === 'function') (el as HTMLElement).scrollIntoView({ block: 'nearest' });
   }, [openPeerId, book]);
 
+  /** End the row's live sessions; throws unless the background confirms it. */
   const endSessions = async (entry: PeerEntry) => {
     if (!entry.sessions.length) return;
-    await send({ type: FABRIC_RUNTIME_PEER_SESSIONS_END, sessionIds: entry.sessions.map((s) => s.sessionId) });
+    const res = await send<{ ok?: boolean; error?: string }>({ type: FABRIC_RUNTIME_PEER_SESSIONS_END, sessionIds: entry.sessions.map((s) => s.sessionId) });
+    if (!res || res.ok !== true) {
+      throw new Error(`Could not end the session${entry.sessions.length === 1 ? '' : 's'}${res && res.error ? `: ${res.error}` : ''}. Nothing was forgotten.`);
+    }
   };
 
   const forget = async (entry: PeerEntry) => {
@@ -321,7 +325,12 @@ export default function PeersPanel (props: PeersPanelProps): React.ReactElement 
                     inverted
                     color="orange"
                     disabled={busy}
-                    onClick={() => { void endSessions(entry).then(load); }}
+                    onClick={() => {
+                      setError(null);
+                      endSessions(entry)
+                        .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+                        .finally(load);
+                    }}
                     content={entry.sessions.length === 1 ? 'End session' : 'End sessions'}
                   />
                 ) : null}

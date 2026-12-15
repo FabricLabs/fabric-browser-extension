@@ -21,7 +21,9 @@ import {
   FABRIC_RUNTIME_PEER_SESSIONS_END,
   FABRIC_RUNTIME_PEER_SESSIONS_LIST
 } from '../constants/siteLogin';
-import { authorizePeerRequest, callPeerSession, closePeerSession, endPeerSessions, listPeerSessions } from './passportPeerSessions';
+import {
+  authorizePeerRequest, callPeerSession, closePeerSession, endPeerSessions, listPeerSessions
+} from './passportPeerSessions';
 import {
   answerPassport,
   beginPeerContact,
@@ -64,16 +66,20 @@ import {
   refreshBadge,
   revokeGrant
 } from './delegation';
-import { findMessageTypeDescriptor, summarizeNotifiablePayload, type NotificationPriority } from '../fabric/messageTypes';
+import { findMessageTypeDescriptor, summarizeNotifiablePayload } from '../fabric/messageTypes';
 import { handleFileStorageMessage } from '../features/fileStorage';
-import { fabricDsGet, fabricDsSet, fabricDsRemove, fabricDsListPrefix, fabricDsKeys } from './encryptedDatastore';
+import {
+  fabricDsGet, fabricDsSet, fabricDsRemove, fabricDsListPrefix, fabricDsKeys
+} from './encryptedDatastore';
 import { MESH_ROW_PREFIX, createMeshNotifyLimiter, receiveMeshFrame } from './meshNotifications';
 import {
   getFabricTrafficSnapshot,
   mergeTrustedNodeOrigin,
   reapplyIdentityOutbandRules
 } from './identityOutband';
-import { dismissPayment, payPayment, pendingPayments, receivePaymentRequest } from './paymentRequests';
+import {
+  dismissPayment, payPayment, pendingPayments, receivePaymentRequest
+} from './paymentRequests';
 import {
   FABRIC_PAYMENT_DISMISS,
   FABRIC_PAYMENT_PAY,
@@ -193,11 +199,9 @@ export function handleFabricRuntimeMessage (
     fetch(fabricActionDebugUrl)
       .then((r) => r.json())
       .then((data) => sendResponse(data))
-      .catch((error: unknown) =>
-        sendResponse({
-          error: error instanceof Error ? error.message : String(error)
-        })
-      );
+      .catch((error: unknown) => sendResponse({
+        error: error instanceof Error ? error.message : String(error)
+      }));
     return true;
   }
 
@@ -374,10 +378,14 @@ export function handleFabricRuntimeMessage (
       payload: m.payload as Record<string, unknown>,
       author: m.author
     }, descriptor, {
-      store: { set: fabricDsSet, get: fabricDsGet, remove: fabricDsRemove, keys: fabricDsKeys },
+      store: {
+        set: fabricDsSet, get: fabricDsGet, remove: fabricDsRemove, keys: fabricDsKeys
+      },
       limiter: meshNotifyLimiter,
       notify: (id, title, message, priority) => {
-        chrome.notifications.create(`fabric-${id}`, { type: 'basic', iconUrl: 'icons/icon128.png', title, message, priority });
+        chrome.notifications.create(`fabric-${id}`, {
+          type: 'basic', iconUrl: 'icons/icon128.png', title, message, priority
+        });
       }
     }).catch((err: unknown) => swallowNonFatal('mesh-frame', err));
     return false;

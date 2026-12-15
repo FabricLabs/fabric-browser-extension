@@ -51,7 +51,9 @@ function loadFabricPassport () {
       statechain: loadStatechain(root)
     };
   }
-  return { passport: null, accountKeys: null, identitySchnorr: null, Key: null, Message: null, Actor: null, fabricUri: null, statechain: null };
+  return {
+    passport: null, accountKeys: null, identitySchnorr: null, Key: null, Message: null, Actor: null, fabricUri: null, statechain: null
+  };
 }
 
 module.exports = loadFabricPassport();

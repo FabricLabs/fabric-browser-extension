@@ -6,6 +6,14 @@ engines:
   lizard:
     exclude_paths:
       - "src/UIElements/**"
+  # Node-only loaders that find @fabric/core for unit tests (FABRIC_CORE, then
+  # node_modules, then a sibling checkout) and require its files by path. The
+  # extension never runs them: webpack aliases each to its *.browser.js twin.
+  # Codacy's Semgrep/Opengrep reads that as a dynamic require / path traversal
+  # and ignores inline suppressions (same exclusion as @fabric/core's
+  # .codacy.yml). webpack.config.js probes the same roots at build time.
+  - "src/utils/loadFabric*.js"
+  - "webpack.config.js"
       - "src/background/**"
 exclude_paths:
   - "assets/**"
@@ -22,3 +30,11 @@ exclude_paths:
   - "CLAUDE.md"
   - "src/types/**"
   - "src/UIElements/**"
+  # Node-only loaders that find @fabric/core for unit tests (FABRIC_CORE, then
+  # node_modules, then a sibling checkout) and require its files by path. The
+  # extension never runs them: webpack aliases each to its *.browser.js twin.
+  # Codacy's Semgrep/Opengrep reads that as a dynamic require / path traversal
+  # and ignores inline suppressions (same exclusion as @fabric/core's
+  # .codacy.yml). webpack.config.js probes the same roots at build time.
+  - "src/utils/loadFabric*.js"
+  - "webpack.config.js"

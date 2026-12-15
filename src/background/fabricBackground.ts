@@ -3,7 +3,6 @@
 import {
   FABRIC_MESH_HUB_REGISTRATION_KEY,
   FABRIC_MESH_LOCAL_CONTRACT_KEY,
-  FABRIC_MESH_STATUS_KEY,
   FABRIC_STATE_STORAGE_KEY
 } from '../constants/fabricExtension';
 import { privateGet } from '../utils/privateStore';
@@ -55,7 +54,7 @@ function extractActiveFabricHub (state: unknown): string | null {
   const settings = s.settings as Record<string, unknown> | undefined;
   const nodes = settings?.fabricNodes as Array<{ isActive?: boolean; hubAddress?: string }> | undefined;
   if (!Array.isArray(nodes)) return null;
-  const active = nodes.find(n => n && n.isActive && typeof n.hubAddress === 'string');
+  const active = nodes.find((n) => n && n.isActive && typeof n.hubAddress === 'string');
   return active?.hubAddress ?? null;
 }
 
@@ -157,7 +156,7 @@ function registerMeshPort (port: chrome.runtime.Port): void {
   flushMeshQueue();
 }
 
-export function registerFabricBackground (): void {
+export default function registerFabricBackground (): void {
   startFileStorage(postToMesh);
   const sw = globalThis as unknown as ExtensionServiceWorkerGlobal;
 

@@ -6,6 +6,8 @@
  * `chrome.storage.local` is moved here on the first read and then removed.
  */
 
+import { swallowNonFatal } from './nonFatal';
+
 const DB_NAME = 'fabric-passport-private';
 const STORE = 'kv';
 
@@ -100,7 +102,9 @@ export async function privateSet (key: string, value: unknown): Promise<void> {
   }
   const db = await openDb();
   await idbSet(db, key, value);
-  await legacyRemove(key);
+  // The write is committed. Cleanup that fails afterwards must not report it
+  // as failed, or the caller keeps an older copy and later writes over it.
+  await legacyRemove(key).catch((err: unknown) => swallowNonFatal('private-store-legacy-remove', err));
   await noteChange(key);
 }
 
@@ -112,4 +116,77 @@ export async function privateRemove (key: string): Promise<void> {
   }
   await legacyRemove(key);
   await noteChange(key);
+}
+
+/**
+ * Read `key`, apply `change`, and write the result in one IndexedDB
+ * read-write transaction, so two extension pages updating the same record
+ * cannot overwrite each other's change. `change` must be synchronous; return
+ * `undefined` to leave the record as it is. Resolves to the stored value.
+ */
+export async function privateUpdate<T> (key: string, change: (current: unknown) => T | undefined): Promise<T | unknown> {
+  if (!hasIdb()) {
+    // No IndexedDB (unit tests, old contexts): read-modify-write, not atomic.
+    const current = await legacyGet(key);
+    const next = change(current);
+    if (next === undefined) return current;
+    await privateSet(key, next);
+    return next;
+  }
+  // Move a legacy copy in first, so the transaction sees it.
+  await privateGet(key);
+  const db = await openDb();
+  const result = await new Promise<unknown>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    let out: unknown;
+    const req = store.get(key);
+    req.onsuccess = () => {
+      try {
+        const next = change(req.result);
+        if (next === undefined) {
+          out = req.result;
+          return;
+        }
+        out = next;
+        store.put(next, key);
+      } catch (err: unknown) {
+        tx.abort();
+        reject(err);
+      }
+    };
+    tx.oncomplete = () => resolve(out);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('private store update aborted'));
+  });
+  await noteChange(key);
+  return result;
+}
+
+/** Drop every private key that starts with `prefix` (and its legacy copies). */
+export async function privateRemovePrefix (prefix: string): Promise<number> {
+  let keys: string[] = [];
+  if (hasIdb()) {
+    const db = await openDb();
+    keys = await new Promise<string[]>((resolve, reject) => {
+      const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAllKeys();
+      req.onsuccess = () => resolve((req.result || []).map(String).filter((k) => k.startsWith(prefix)));
+      req.onerror = () => reject(req.error);
+    });
+  }
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+    const bag = await chrome.storage.local.get(null);
+    keys.push(...Object.keys(bag || {}).filter((k) => k.startsWith(prefix)));
+  } else if (typeof localStorage !== 'undefined') {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) keys.push(k);
+    }
+  }
+  const unique = [...new Set(keys)];
+  for (const k of unique) {
+    // eslint-disable-next-line no-await-in-loop -- one key at a time, same store
+    await privateRemove(k);
+  }
+  return unique.length;
 }

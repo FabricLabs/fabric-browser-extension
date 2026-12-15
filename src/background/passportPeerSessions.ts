@@ -271,7 +271,8 @@ function closeConn (conn: Conn): void {
 export function peerBase (endpoint: string): string | null {
   try {
     const url = new URL(endpoint);
-    const protocol = url.protocol === 'wss:' ? 'https:' : url.protocol === 'ws:' ? 'http:' : url.protocol;
+    const HTTP_FOR: Record<string, string> = { 'wss:': 'https:', 'ws:': 'http:' };
+    const protocol = HTTP_FOR[url.protocol] || url.protocol;
     if (protocol !== 'http:' && protocol !== 'https:') return null;
     return `${protocol}//${url.host}`;
   } catch {
@@ -325,6 +326,8 @@ export async function openPeerConnection (endpoints: string[], timeoutMs: number
   for (const endpoint of endpoints) {
     if (/^https?:/i.test(endpoint)) return openHttpConnection(endpoint);
     try {
+      // Endpoints are tried one at a time, in order: the first that opens wins.
+      // eslint-disable-next-line no-await-in-loop
       const ws = await new Promise<WebSocket>((resolve, reject) => {
         const socket = new WebSocket(endpoint);
         socket.binaryType = 'arraybuffer';
@@ -332,7 +335,9 @@ export async function openPeerConnection (endpoints: string[], timeoutMs: number
         socket.addEventListener('open', () => { clearTimeout(timer); resolve(socket); }, { once: true });
         socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('unreachable')); }, { once: true });
       });
-      const conn: Conn = { id: randomHex(16), endpoint, kind: 'ws', ws, binding: null, listeners: new Set(), open: true, send: (frame: Buffer) => ws.send(frame) };
+      const conn: Conn = {
+        id: randomHex(16), endpoint, kind: 'ws', ws, binding: null, listeners: new Set(), open: true, send: (frame: Buffer) => ws.send(frame)
+      };
       ws.addEventListener('message', (event: MessageEvent) => {
         const bytes = toBytes(event.data);
         if (!bytes) return;
@@ -679,6 +684,8 @@ export async function endPeerSessions (sessionIds: string[]): Promise<{ ok: true
     sessionConn.delete(sessionId);
     const conn = id ? conns.get(id) : null;
     if (conn && ![...sessionConn.values()].includes(conn.id)) closeConn(conn);
+    // One at a time: each drop rewrites the same session record.
+    // eslint-disable-next-line no-await-in-loop
     await dropSession(sessionId);
     ended++;
   }

@@ -140,9 +140,9 @@ function maskBit (mask: number, x: number, y: number): boolean {
     case 2: return x % 3 === 0;
     case 3: return (x + y) % 3 === 0;
     case 4: return (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0;
-    case 5: return (x * y) % 2 + (x * y) % 3 === 0;
-    case 6: return ((x * y) % 2 + (x * y) % 3) % 2 === 0;
-    case 7: return ((x + y) % 2 + (x * y) % 3) % 2 === 0;
+    case 5: return ((x * y) % 2) + ((x * y) % 3) === 0;
+    case 6: return (((x * y) % 2) + ((x * y) % 3)) % 2 === 0;
+    case 7: return (((x + y) % 2) + ((x * y) % 3)) % 2 === 0;
     default: throw new RangeError('mask must be 0–7');
   }
 }
@@ -346,7 +346,9 @@ export function encodeQr (text: string, options: { mask?: number; minVersion?: n
     }
   }
   const symbol = best as Symbol;
-  return { version, mask: bestMask, size: symbol.size, modules: symbol.modules };
+  return {
+    version, mask: bestMask, size: symbol.size, modules: symbol.modules
+  };
 }
 
 /**

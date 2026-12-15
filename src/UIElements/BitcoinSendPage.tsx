@@ -10,11 +10,18 @@
  *    before anything is signed.
  * 3. Sign and broadcast: keys derived from the master sign the PSBT; the
  *    node checks it (`testmempoolaccept`) and relays it
- *    (`BroadcastSignedTransaction`). A node that will not relay leaves the
- *    signed transaction to copy and broadcast elsewhere.
+ *    (`BroadcastSignedTransaction`). A node that refuses leaves the signed
+ *    transaction to copy and broadcast elsewhere. A relay with no clear
+ *    answer is shown as unknown, with the txid, since it may have gone out.
+ *
+ * A review belongs to the wallet, node, and coin list it was made with:
+ * changing any of them sends the user back to edit. The change index is
+ * claimed in the address book at signing, in one transaction, so two pages
+ * never sign with the same change address. Coins of a payment that went out
+ * (or may have) are held until the chain shows them spent.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Form, Icon, Input, Label, List, Loader, Message, Segment, Table, TextArea } from 'semantic-ui-react';
 import {
   deriveWalletAddress,
@@ -28,6 +35,7 @@ import {
 import {
   btcAmount,
   parseBitcoinUri,
+  parseSatsInput,
   planPayment,
   readWalletUtxos,
   signPayment,
@@ -37,7 +45,18 @@ import {
   type SignedPayment,
   type WalletUtxo
 } from '../fabric/bitcoinPayment';
-import { loadAddressBook, saveAddressBook, takeChangeIndex, type WalletAddressBook } from '../utils/walletAddressBook';
+import {
+  ADDRESS_SCAN_LIMIT,
+  addPendingSpend,
+  claimChangeIndex,
+  loadAddressBook,
+  peekChangeIndex,
+  prunePendingSpends,
+  reservedCoins,
+  updateAddressBook,
+  walletIdFor,
+  type WalletAddressBook
+} from '../utils/walletAddressBook';
 import { swallowNonFatal } from '../utils/nonFatal';
 import type { VaultIdentity } from '../utils/passportVault';
 import { darkPanel, mutedText, truncate } from './BitcoinReceivePage';
@@ -47,7 +66,7 @@ const core = require('../utils/loadFabricPassport');
 
 const fieldLabel: React.CSSProperties = { color: 'rgba(255,255,255,0.7)', fontSize: '0.85em' };
 
-type Stage = 'edit' | 'review' | 'signed' | 'sent';
+type Stage = 'edit' | 'review' | 'signed' | 'sent' | 'unknown';
 
 export interface BitcoinSendPageProps {
   account: VaultIdentity | null;
@@ -60,6 +79,22 @@ export interface BitcoinSendPageProps {
   onCopy: (text: string, label: string) => void;
   onSent: () => void;
   onBack: () => void;
+}
+
+const STAGE_TITLES: Record<Stage, string> = {
+  edit: 'Send', review: 'Review payment', signed: 'Payment signed', sent: 'Payment sent', unknown: 'Payment may have been sent'
+};
+
+const STRATEGY_LABELS: Record<PaymentPlan['strategy'], string> = {
+  exact: 'automatic, exact match (no change)',
+  'largest-first': 'automatic, largest first',
+  manual: 'chosen',
+  max: 'everything'
+};
+
+/** One past the highest change index the node shows holding coins. */
+function usedChangeIndex (utxos: WalletUtxo[] | null): number {
+  return (utxos || []).filter((u) => u.chain === 1 && u.index != null).reduce((n, u) => Math.max(n, (u.index as number) + 1), 0);
 }
 
 function ReviewTable ({ rows, label }: { rows: Array<[string, React.ReactNode]>; label: string }) {
@@ -82,6 +117,11 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
   const network = account ? account.network : 'regtest';
   const pair = account ? `${account.network}:${account.account}` : '';
   const xpub = account && master ? account.wallet.segwit.xpub : '';
+  const wallet = account ? walletIdFor(account.wallet.segwit.xpub) : '';
+  const token = httpOpts && httpOpts.xpubQueryToken ? String(httpOpts.xpubQueryToken) : '';
+  // Everything a coin list and a review depend on.
+  const context = `${pair}|${wallet}|${hubBase || ''}|${nodeProblem || ''}|${token}`;
+  const derive = useCallback((chain: number, index: number) => (xpub ? deriveWalletAddress(xpub, network, chain, index) : null), [xpub, network]);
 
   const [stage, setStage] = useState<Stage>('edit');
   const [payTo, setPayTo] = useState(initialRequest || '');
@@ -96,6 +136,8 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
   const [book, setBook] = useState<WalletAddressBook | null>(null);
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
   const [changeIndex, setChangeIndex] = useState<number | null>(null);
+  /** `context` and coin list the review was made with. */
+  const [reviewedFor, setReviewedFor] = useState<{ context: string; utxos: WalletUtxo[] | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [signed, setSigned] = useState<SignedPayment | null>(null);
@@ -112,31 +154,70 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
     }
   }, [request && request.uri]);
 
+  // Only the latest coin request may update this page; one for another wallet or node is dropped.
+  const coinRequest = useRef(0);
+  const contextRef = useRef(context);
+  contextRef.current = context;
+
   const loadCoins = useCallback(async () => {
-    if (!hubBase || !xpub || !account || nodeProblem) return;
+    const ticket = ++coinRequest.current;
+    const startedFor = context;
+    const current = () => ticket === coinRequest.current && startedFor === contextRef.current;
+    if (!hubBase || !xpub || !account || nodeProblem) {
+      setUtxoLoading(false);
+      return;
+    }
     setUtxoLoading(true);
     setUtxoError(null);
     try {
       const rows = await fetchWalletUtxos(hubBase, xpub, account.network, { ...httpOpts, standardXpub: account.wallet.standard.xpub });
+      if (!current()) return;
       const coins = readWalletUtxos(rows, account.network);
       setUtxos(coins);
       setSelected((prev) => prev.filter((id) => coins.some((u) => utxoId(u) === id && u.spendable)));
+      // Coins the chain now shows spent (or that waited too long) are no longer held.
+      const unspent = new Set(coins.map(utxoId));
+      const next = await updateAddressBook(pair, wallet, (b) => {
+        const pruned = prunePendingSpends(b, unspent);
+        return pruned === b ? null : pruned;
+      });
+      if (current()) setBook(next);
     } catch (err: unknown) {
+      if (!current()) return;
       setUtxoError(err instanceof Error ? err.message : String(err));
       setUtxos([]);
     } finally {
-      setUtxoLoading(false);
+      if (current()) setUtxoLoading(false);
     }
-  }, [hubBase, xpub, account && pair, nodeProblem]);
+  }, [context, xpub]);
 
-  useEffect(() => { void loadCoins(); }, [loadCoins]);
+  // A new wallet or node: forget the old coins and any review made with them.
+  useEffect(() => {
+    setUtxos(null);
+    setSelected([]);
+    setUtxoError(null);
+    void loadCoins();
+  }, [loadCoins]);
 
   useEffect(() => {
     let cancelled = false;
-    if (!pair) return;
-    loadAddressBook(pair).then((b) => { if (!cancelled) setBook(b); }, (err: unknown) => swallowNonFatal('send-address-book', err));
+    setBook(null);
+    if (!pair || !xpub) return;
+    loadAddressBook(pair, wallet, derive).then((b) => { if (!cancelled) setBook(b); }, (err: unknown) => swallowNonFatal('send-address-book', err));
     return () => { cancelled = true; };
-  }, [pair]);
+  }, [pair, wallet, xpub]);
+
+  // A review made for another wallet, node, or coin list cannot be signed.
+  useEffect(() => {
+    if (stage !== 'review' || !reviewedFor) return;
+    if (reviewedFor.context !== context || reviewedFor.utxos !== utxos || nodeProblem) {
+      setStage('edit');
+      setPlan(null);
+      setChangeIndex(null);
+      setReviewedFor(null);
+      setError(nodeProblem || 'The wallet, node, or coins changed since you reviewed this payment. Review it again.');
+    }
+  }, [context, utxos, nodeProblem, stage, reviewedFor]);
 
   useEffect(() => {
     let cancelled = false;
@@ -150,56 +231,82 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
     return () => { cancelled = true; };
   }, [hubBase, nodeProblem, network]);
 
-  const spendable = (utxos || []).filter((u) => u.spendable);
+  const held = useMemo(() => new Set(book ? reservedCoins(book) : []), [book]);
+  const spendable = (utxos || []).filter((u) => u.spendable && !held.has(utxoId(u)));
   const spendableSats = spendable.reduce((n, u) => n + u.amountSats, 0);
+  const amountInput = parseSatsInput(amountSats);
   const selectedSats = spendable.filter((u) => selected.includes(utxoId(u))).reduce((n, u) => n + u.amountSats, 0);
 
   const handleReview = () => {
     setError(null);
     if (!account || !xpub || !book) { setError('Unlock Passport to send.'); return; }
     if (!parsed || !parsed.ok) { setError(parsed && !parsed.ok ? parsed.error : 'Enter an address or a bitcoin: payment request.'); return; }
-    // Change goes past every change index already holding coins and every one handed out.
-    const usedChange = (utxos || []).filter((u) => u.chain === 1 && u.index != null).reduce((n, u) => Math.max(n, (u.index as number) + 1), 0);
-    const { index } = takeChangeIndex(book, usedChange);
+    if (nodeProblem) { setError(nodeProblem); return; }
+    if (!sendMax && !amountInput.ok) { setError(amountInput.error); return; }
+    const feeText = String(feeRate).trim();
+    if (!/^\d+(\.\d+)?$/.test(feeText)) { setError('Enter the fee rate as a number of sat/vB.'); return; }
+    const index = peekChangeIndex(book, usedChangeIndex(utxos));
+    if (index >= ADDRESS_SCAN_LIMIT) { setError('This account has used every change address the node scans; use another account.'); return; }
     const changeAddress = deriveWalletAddress(xpub, network, 1, index);
     if (!changeAddress) { setError('Could not derive a change address.'); return; }
+    const ownAddresses = book.receive.map((r) => deriveWalletAddress(xpub, network, 0, r.index) || r.address);
     const result = planPayment({
       network,
       utxos: utxos || [],
       selected,
       address: parsed.address,
-      amountSats: sendMax ? null : Number.parseInt(amountSats, 10),
+      amountSats: sendMax ? null : (amountInput.ok ? amountInput.sats : null),
       sendMax,
-      feeRate: Number(feeRate),
-      changeAddress
+      feeRate: Number(feeText),
+      changeAddress,
+      reserved: [...held],
+      ownAddresses
     });
     if (!result.ok) { setError(result.error); return; }
     setPlan(result.plan);
     setChangeIndex(index);
+    setReviewedFor({ context, utxos });
     setStage('review');
   };
 
   const handleSign = async () => {
     if (!plan || !master || !account || !book || changeIndex == null) return;
+    if (!reviewedFor || reviewedFor.context !== context || reviewedFor.utxos !== utxos || nodeProblem) {
+      setStage('edit');
+      setError('The wallet, node, or coins changed since you reviewed this payment. Review it again.');
+      return;
+    }
+    const node = hubBase;
     setBusy(true);
     setError(null);
     setRelayError(null);
     try {
+      // Claim the reviewed change index against the latest book: if another
+      // page used it meanwhile, nothing is signed and the payment is reviewed again.
+      if (plan.changeSats > 0) {
+        let stale = false;
+        const next = await updateAddressBook(pair, wallet, (b) => {
+          const claimed = claimChangeIndex(b, changeIndex, usedChangeIndex(utxos));
+          if (!claimed) stale = true;
+          return claimed;
+        });
+        setBook(next);
+        if (stale) {
+          setStage('edit');
+          setPlan(null);
+          setError('Another payment used this change address. Review the payment again.');
+          return;
+        }
+      }
       const derived = core.accountKeys.deriveAccount(master, { account: account.account, network: account.network });
       const payment = signPayment(plan, master, { segwit: derived.wallet.segwit.path, standard: derived.wallet.standard.path });
-      // The change index is spent once signed, whether or not it is broadcast.
-      if (plan.changeSats > 0) {
-        const next = takeChangeIndex(book, changeIndex).book;
-        setBook(next);
-        await saveAddressBook(next);
-      }
       setSigned(payment);
-      if (!hubBase) {
+      if (!node) {
         setRelayError('No Fabric node is active, so Passport cannot broadcast it.');
         setStage('signed');
         return;
       }
-      const check = await testTransaction(hubBase, payment.hex).catch((err: unknown) => {
+      const check = await testTransaction(node, payment.hex).catch((err: unknown) => {
         swallowNonFatal('send-testmempoolaccept', err);
         return null;
       });
@@ -208,10 +315,19 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
         setStage('signed');
         return;
       }
-      const relayed = await relaySignedTransaction(hubBase, payment.hex);
-      if (!relayed.ok) {
+      const relayed = await relaySignedTransaction(node, payment.hex);
+      if (!relayed.ok && relayed.outcome === 'rejected') {
         setRelayError(`The node did not broadcast it: ${relayed.error}`);
         setStage('signed');
+        return;
+      }
+      // Sent, or maybe sent: hold its coins so the next payment does not spend them again.
+      const outcome = relayed.ok ? 'sent' : 'unknown';
+      const held = await updateAddressBook(pair, wallet, (b) => addPendingSpend(b, { txid: payment.txid, inputs: plan.inputs.map(utxoId), outcome }));
+      setBook(held);
+      if (!relayed.ok) {
+        setRelayError(relayed.error);
+        setStage('unknown');
         return;
       }
       setStage('sent');
@@ -231,7 +347,7 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
   const header = (
     <h3 style={{ margin: '0 0 0.75em', color: 'white', fontSize: '1.05em' }}>
       <Icon name="send" style={{ marginRight: '0.35em' }} />
-      {stage === 'review' ? 'Review payment' : stage === 'sent' ? 'Payment sent' : stage === 'signed' ? 'Payment signed' : 'Send'}
+      {STAGE_TITLES[stage]}
     </h3>
   );
 
@@ -258,7 +374,7 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
             ['Network fee', `${formatSats(plan.feeSats)} · ${plan.feeRate} sat/vB · ~${plan.vsize} vB`],
             ['Total', <strong key="t">{formatSats(plan.sendSats + plan.feeSats)}</strong>],
             ['Change', change ? `${formatSats(change.amountSats)} to ${truncate(change.address, 10, 6)} (change #${changeIndex})` : 'none'],
-            ['Coins', plan.coinControl ? `${plan.inputs.length} chosen` : `${plan.inputs.length} (automatic)`]
+            ['Coins', `${plan.inputs.length} · ${STRATEGY_LABELS[plan.strategy]}`]
           ]} />
           <List divided inverted size="mini" aria-label="Inputs" style={{ marginTop: '0.5em' }}>
             {plan.inputs.map((u) => (
@@ -299,7 +415,7 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
     );
   }
 
-  if ((stage === 'sent' || stage === 'signed') && signed) {
+  if ((stage === 'sent' || stage === 'signed' || stage === 'unknown') && signed) {
     return (
       <div className="fade-in" style={{ width: '100%' }}>
         {header}
@@ -309,13 +425,24 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
               <Message.Header>Broadcast</Message.Header>
               <p>The Fabric node relayed your payment.</p>
             </Message>
-          ) : (
+          ) : null}
+          {stage === 'unknown' ? (
+            <Message size="small" warning>
+              <Message.Header>Broadcast outcome unknown</Message.Header>
+              <p>{relayError}</p>
+              <p>
+                The node may have sent this payment. Look up the transaction id below before paying again.
+                Its coins stay held until the chain shows them spent.
+              </p>
+            </Message>
+          ) : null}
+          {stage === 'signed' ? (
             <Message size="small" warning>
               <Message.Header>Not broadcast</Message.Header>
               <p>{relayError}</p>
               <p>The transaction is signed. Copy it and broadcast it with another node or service, or go back without sending it.</p>
             </Message>
-          )}
+          ) : null}
           <ReviewTable label="Transaction" rows={[
             ['Transaction id', <code key="id">{signed.txid}</code>],
             ['Size', `${signed.vsize} vB`],
@@ -381,8 +508,10 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
                 value={sendMax ? '' : amountSats}
                 placeholder={sendMax ? 'everything' : '1000'}
                 disabled={sendMax}
+                error={!sendMax && !amountInput.ok}
                 onChange={(e) => setAmountSats(e.target.value)}
               />
+              {!sendMax && !amountInput.ok ? <div role="alert" style={{ color: '#ff8c8c', fontSize: '0.78em', marginTop: '0.25em' }}>{amountInput.error}</div> : null}
             </Form.Field>
             <Form.Field>
               <label style={fieldLabel}>Fee rate (sat/vB)</label>
@@ -407,7 +536,8 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
         <p style={{ ...mutedText, margin: '0.35em 0 0.5em' }}>
           {selected.length
             ? `${selected.length} chosen · ${formatSats(selectedSats)}`
-            : `Automatic: largest first · ${formatSats(spendableSats)} spendable`}
+            : `Automatic · ${formatSats(spendableSats)} spendable`}
+          {held.size ? ` · ${held.size} held for a pending payment` : ''}
           {selected.length ? <a href="#clear" style={{ marginLeft: '0.5em' }} onClick={(e) => { e.preventDefault(); setSelected([]); }}>clear</a> : null}
         </p>
         {utxoError ? <Message size="tiny" negative><p>{utxoError}</p></Message> : null}
@@ -424,11 +554,12 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
                     <Checkbox
                       aria-label={`Use coin ${utxoId(u)}`}
                       checked={selected.includes(utxoId(u))}
-                      disabled={!u.spendable}
+                      disabled={!u.spendable || held.has(utxoId(u))}
                       onChange={() => toggleCoin(u)}
                     />
                     <span style={{ fontFamily: 'monospace', fontWeight: 'bold' }}>{formatSats(u.amountSats)}</span>
                     {u.chain === 1 ? <Label size="mini">change</Label> : null}
+                    {held.has(utxoId(u)) ? <Label size="mini" color="orange" title="Spent by a payment you sent that has not confirmed">pending</Label> : null}
                     {!u.spendable ? <Label size="mini" color="grey" title="Legacy (P2PKH) coins are not spent from Passport yet">legacy</Label> : null}
                     <span style={{ ...mutedText, marginLeft: 'auto', fontSize: '0.72em' }}>{u.height ? `block ${u.height}` : 'unconfirmed'}</span>
                   </div>
@@ -451,7 +582,7 @@ export default function BitcoinSendPage (props: BitcoinSendPageProps) {
           type="button"
           icon="eye"
           content="Review payment"
-          disabled={!master || !hubBase || !!nodeProblem || !utxos || !book || !payTo.trim()}
+          disabled={!master || !hubBase || !!nodeProblem || !utxos || !book || !payTo.trim() || (!sendMax && !amountInput.ok)}
           onClick={handleReview}
         />
         <Button inverted color="grey" type="button" content="Back" onClick={onBack} />

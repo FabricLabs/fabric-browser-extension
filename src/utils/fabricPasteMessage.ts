@@ -101,6 +101,17 @@ function taggedHash (tag: string, data: Buffer): Buffer {
 
 const slice = (b: Buffer, r: readonly [number, number]) => b.subarray(r[0], r[1]);
 
+function formatDetail (magicOk: boolean, sizeOk: boolean, size: number, bodyLength: number, frameLength: number): string {
+  if (!magicOk) return 'Not a Fabric message (bad magic bytes).';
+  if (sizeOk) return `AMP frame, ${frameLength} bytes`;
+  return `Header says ${size} body bytes, frame has ${bodyLength}.`;
+}
+
+function signerDetail (expected: string | null, match: boolean): string {
+  if (!expected) return 'Enter a public key (64 or 66 hex characters).';
+  return match ? 'The author is the signer you expected.' : 'The author is not the signer you expected.';
+}
+
 /** True when `text` starts like a `fabric:` frame (cheap, no decode). */
 export function looksLikeFabricMessage (text: string): boolean {
   return !!(core.fabricUri && core.fabricUri.isFabricUri(String(text || '').trim()));
@@ -144,9 +155,7 @@ export function inspectFabricFrame (
     id: 'format',
     label: 'Format',
     ok: magicOk && sizeOk,
-    detail: !magicOk
-      ? 'Not a Fabric message (bad magic bytes).'
-      : sizeOk ? `AMP frame, ${buffer.length} bytes` : `Header says ${size} body bytes, frame has ${body.length}.`
+    detail: formatDetail(magicOk, sizeOk, size, body.length, buffer.length)
   });
 
   const claimedHash = slice(buffer, AMP.hash);
@@ -177,7 +186,9 @@ export function inspectFabricFrame (
     }
     sigDetail = sigOk ? 'Valid BIP340 Schnorr signature by the author.' : 'Invalid: the author did not sign this message.';
   }
-  checks.push({ id: 'signature', label: 'Signature', ok: sigOk, detail: sigDetail });
+  checks.push({
+    id: 'signature', label: 'Signature', ok: sigOk, detail: sigDetail
+  });
 
   const author = signed ? authorBytes.toString('hex') : null;
   const expectedRaw = String(options.expectedSigner || '').trim();
@@ -188,9 +199,7 @@ export function inspectFabricFrame (
       id: 'signer',
       label: 'Expected signer',
       ok: match,
-      detail: !expected
-        ? 'Enter a public key (64 or 66 hex characters).'
-        : match ? 'The author is the signer you expected.' : 'The author is not the signer you expected.'
+      detail: signerDetail(expected, match)
     });
   }
 

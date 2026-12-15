@@ -287,7 +287,9 @@ export class PassportMeshPeer {
         const oldest = this.peers.keys().next().value;
         if (oldest !== undefined) this.peers.delete(oldest);
       }
-      this.peers.set(pubkey, { pubkey, channel, connectedAt: this.now(), alias: null });
+      this.peers.set(pubkey, {
+        pubkey, channel, connectedAt: this.now(), alias: null
+      });
       return { kind: 'handshake', send: send.concat(this.greeting()), established: pubkey };
     }
 
@@ -320,7 +322,9 @@ export class PassportMeshPeer {
     }
     if (name !== inspected.bodyText) return { kind: 'ignored', reason: 'nickname is not trimmed' };
     record.alias = { name, author: inspected.author, at: this.now() };
-    return { kind: 'alias', pubkey: record.pubkey, name, author: inspected.author };
+    return {
+      kind: 'alias', pubkey: record.pubkey, name, author: inspected.author
+    };
   }
 
   status (): PassportMeshPeerStatus {
@@ -330,7 +334,9 @@ export class PassportMeshPeer {
     return {
       transport: 'webrtc',
       meshKey: this.id,
-      contract: s ? { id: s.contract, clock: s.clock, digest: s.digest, identity: s.identity } : null,
+      contract: s ? {
+        id: s.contract, clock: s.clock, digest: s.digest, identity: s.identity
+      } : null,
       sharingAlias: s && s.shareAlias && s.alias ? s.alias.name : null,
       peers: Array.from(this.peers.values()).map((p) => ({ ...p, alias: p.alias ? { ...p.alias } : null })),
       pending

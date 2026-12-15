@@ -22,14 +22,48 @@ const bip32 = BIP32Factory(ecc);
 
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 
-async function fetchWithTimeout (url: string, init: RequestInit): Promise<Response> {
+/** A node's answer, its JSON body read under the same deadline as the request. */
+export interface FetchedJson {
+  ok: boolean;
+  status: number;
+  /** Parsed body, or undefined when it was not JSON. */
+  body: any;
+}
+
+/**
+ * Fetch and read the JSON body before one deadline: a node that sends headers
+ * and then stalls mid-body is cut off too. A non-2xx answer still has its body
+ * read (best effort) so callers can show the node's message.
+ */
+export async function fetchJson (url: string, init: RequestInit, timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS): Promise<FetchedJson> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DEFAULT_FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    let body: any;
+    try {
+      body = await res.json();
+    } catch (err: unknown) {
+      if (res.ok) throw err;
+      body = undefined;
+    }
+    return { ok: res.ok, status: res.status, body };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * A JSON-RPC error the node itself answered with (as opposed to no answer).
+ * Marked with a property, not a subclass: `instanceof` on Error subclasses
+ * breaks when the bundle is compiled to ES5.
+ */
+function nodeAnsweredError (message: string): Error {
+  return Object.assign(new Error(message), { nodeAnswered: true });
+}
+
+function isNodeAnswer (err: unknown): boolean {
+  return !!(err && typeof err === 'object' && (err as { nodeAnswered?: boolean }).nodeAnswered === true);
 }
 
 export interface FabricBitcoinNodeConfig {
@@ -188,14 +222,17 @@ async function fabricJsonRpcPost (
   params: unknown[] = []
 ): Promise<unknown> {
   const url = `${baseUrl.replace(/\/+$/, '')}${pathSuffix}`;
-  const res = await fetchWithTimeout(url, {
+  const res = await fetchJson(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params })
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: Date.now(), method, params
+    })
   });
+  const body = res.body;
+  if (body && typeof body === 'object' && body.error) throw nodeAnsweredError(String(body.error.message || 'RPC error'));
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const body = await res.json();
-  if (body.error) throw new Error(body.error.message || 'RPC error');
+  if (!body || typeof body !== 'object') throw new Error('The Fabric node answered with no JSON.');
   return body.result;
 }
 
@@ -214,12 +251,14 @@ export async function fetchBitcoinStatus (baseUrl: string): Promise<BitcoinStatu
       available: !!r?.available,
       network: typeof r?.network === 'string' ? r.network : null,
       height: typeof r?.height === 'number' ? r.height : null,
-      bestBlockHash: typeof r?.bestHash === 'string' ? r.bestHash : (typeof r?.bestBlockHash === 'string' ? r.bestBlockHash : null),
+      bestBlockHash: [r?.bestHash, r?.bestBlockHash].find((value): value is string => typeof value === 'string') ?? null,
       mempoolTxCount: typeof r?.mempoolTxCount === 'number' ? r.mempoolTxCount : null
     };
   } catch (err: unknown) {
     swallowNonFatal('bitcoin-fetch-status', err);
-    return { available: false, network: null, height: null, bestBlockHash: null, mempoolTxCount: null };
+    return {
+      available: false, network: null, height: null, bestBlockHash: null, mempoolTxCount: null
+    };
   }
 }
 
@@ -242,17 +281,19 @@ export async function fetchWalletBalance (
   try {
     const status = await fetchBitcoinStatus(baseUrl);
     if (!status.available) {
-      return { balanceSats: 0, confirmedSats: 0, unconfirmedSats: 0, network: null, height: null, updatedAt: Date.now() };
+      return {
+        balanceSats: 0, confirmedSats: 0, unconfirmedSats: 0, network: null, height: null, updatedAt: Date.now()
+      };
     }
 
     const root = baseUrl.replace(/\/+$/, '');
-    const res = await fetchWithTimeout(`${root}/services/bitcoin/xpub`, {
+    const res = await fetchJson(`${root}/services/bitcoin/xpub`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...xpubQueryAuthHeaders(opts?.xpubQueryToken) },
       body: JSON.stringify(xpubQueryBody(xpub, addresses, opts?.standardXpub))
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    const data = res.body;
 
     const bal = data?.balanceSats ?? data?.balance_sats ?? 0;
     const conf = data?.confirmedSats ?? data?.confirmed_sats ?? bal;
@@ -272,7 +313,9 @@ export async function fetchWalletBalance (
     };
   } catch (err: unknown) {
     swallowNonFatal('bitcoin-fetch-wallet-balance', err);
-    return { balanceSats: 0, confirmedSats: 0, unconfirmedSats: 0, network: networkName, height: null, updatedAt: Date.now() };
+    return {
+      balanceSats: 0, confirmedSats: 0, unconfirmedSats: 0, network: networkName, height: null, updatedAt: Date.now()
+    };
   }
 }
 
@@ -291,7 +334,7 @@ export async function fetchTransactionHistory (
   const watchAddrs = watchAddresses(trimmedXpub, networkName, 50, opts?.standardXpub);
 
   try {
-    const res = await fetchWithTimeout(`${root}/services/bitcoin/xpub/transactions`, {
+    const res = await fetchJson(`${root}/services/bitcoin/xpub/transactions`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...xpubQueryAuthHeaders(opts?.xpubQueryToken) },
       body: JSON.stringify({ ...xpubQueryBody(trimmedXpub, watchAddrs, opts?.standardXpub), limit })
@@ -299,7 +342,7 @@ export async function fetchTransactionHistory (
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
-    const data = (await res.json()) as Record<string, unknown>;
+    const data = (res.body || {}) as Record<string, unknown>;
     const raw = data.transactions;
     if (!Array.isArray(raw)) return [];
 
@@ -338,13 +381,13 @@ export async function fetchWalletUtxos (
   const trimmed = String(xpub || '').trim();
   if (!trimmed) return [];
   const root = baseUrl.replace(/\/+$/, '');
-  const res = await fetchWithTimeout(`${root}/services/bitcoin/xpub/utxos`, {
+  const res = await fetchJson(`${root}/services/bitcoin/xpub/utxos`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...xpubQueryAuthHeaders(opts?.xpubQueryToken) },
     body: JSON.stringify(xpubQueryBody(trimmed, watchAddresses(trimmed, networkName, 20, opts?.standardXpub), opts?.standardXpub))
   });
   if (!res.ok) throw new Error(`The Fabric node could not list coins (HTTP ${res.status}).`);
-  const data = (await res.json()) as Record<string, unknown>;
+  const data = (res.body || {}) as Record<string, unknown>;
   return Array.isArray(data.utxos) ? data.utxos : [];
 }
 
@@ -389,16 +432,30 @@ export async function testTransaction (baseUrl: string, txHex: string): Promise<
 }
 
 /**
+ * How a relay attempt ended. `rejected` means the node answered and refused
+ * it, so it was not sent from there. `unknown` means no clear answer came back
+ * (timeout, dropped connection, HTTP error): the node may have sent it anyway.
+ */
+export type RelayResult =
+  | { ok: true; txid: string }
+  | { ok: false; outcome: 'rejected'; error: string }
+  | { ok: false; outcome: 'unknown'; error: string };
+
+/**
  * Relay a signed transaction through the node's `BroadcastSignedTransaction`
  * (no admin token on regtest, or when the operator allows public broadcast).
  */
-export async function relaySignedTransaction (baseUrl: string, txHex: string): Promise<{ ok: true; txid: string } | { ok: false; error: string }> {
+export async function relaySignedTransaction (baseUrl: string, txHex: string): Promise<RelayResult> {
   try {
     const r = await rpc(baseUrl, 'BroadcastSignedTransaction', [{ signedTxHex: txHex }]) as Record<string, unknown>;
     if (r && r.status === 'success' && typeof r.txid === 'string') return { ok: true, txid: r.txid };
-    return { ok: false, error: String((r && r.message) || 'The Fabric node did not broadcast it.') };
+    if (r && typeof r === 'object' && r.status != null) {
+      return { ok: false, outcome: 'rejected', error: String(r.message || 'The Fabric node did not broadcast it.') };
+    }
+    return { ok: false, outcome: 'unknown', error: 'The Fabric node gave no clear answer.' };
   } catch (err: unknown) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const error = err instanceof Error ? err.message : String(err);
+    return { ok: false, outcome: isNodeAnswer(err) ? 'rejected' : 'unknown', error };
   }
 }
 

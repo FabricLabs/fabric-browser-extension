@@ -30,6 +30,7 @@ import * as bitcoin from 'bitcoinjs-lib';
 import { FABRIC_MESH_LOCAL_CONTRACT_KEY, FABRIC_STATE_STORAGE_KEY } from '../constants/fabricExtension';
 import { shortAuthor } from '../background/meshNotifications';
 import { privateGet, privateRemove, privateSet } from '../utils/privateStore';
+import { eraseAddressBooks } from '../utils/walletAddressBook';
 import {
   SETTINGS_SECRETS_KEY,
   mergeSecrets,
@@ -141,7 +142,7 @@ import {
   type PassportFrameRecord,
   type StatechainMessageRecord
 } from '../utils/passportContract';
-import { loadPassportContract, savePassportContract } from '../utils/statechainStore';
+import { loadPassportContract, updatePassportContract } from '../utils/statechainStore';
 import BitcoinReceivePage from './BitcoinReceivePage';
 import PeersPanel from './PeersPanel';
 import { rememberRegistration } from '../utils/peerBook';
@@ -706,18 +707,31 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
   const [openMessageId, setOpenMessageId] = useState<string | null>(null);
   const [openFrameId, setOpenFrameId] = useState<string | null>(null);
 
-  /** Settings page only: saved federation member states (public data: descriptors, answers). */
+  /**
+   * Settings page only: saved federation member states (public data:
+   * descriptors, answers) for this vault's cosigner keys. Records another seed
+   * left behind are not this Passport's and are not listed.
+   */
   const [federationStates, setFederationStates] = useState<FederationMemberState[]>([]);
+  const cosignerKeys = useMemo(
+    () => identities.map((i) => String(i.cosignerPubkey || '').toLowerCase()).filter(Boolean).sort().join(','),
+    [identities]
+  );
   /** Application contract names a Hub tracks, by id (labels only). */
   const [contractNames, setContractNames] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!isOptionsPage || typeof chrome === 'undefined' || !chrome.storage) return undefined;
     let live = true;
+    const mine = new Set(cosignerKeys ? cosignerKeys.split(',') : []);
     const read = () => {
-      chrome.storage.local.get(null).then((all) => {
+      if (!mine.size) {
+        setFederationStates([]);
+        return;
+      }
+      chrome.storage.local.get([...mine].map((k) => `fabric_federations:${k}`)).then((all) => {
         if (!live) return;
         setFederationStates(Object.keys(all || {})
-          .filter((k) => k.startsWith('fabric_federations:'))
+          .filter((k) => k.startsWith('fabric_federations:') && mine.has(k.slice('fabric_federations:'.length)))
           .map((k) => all[k] as FederationMemberState)
           .filter((st) => st && st.type === 'PassportFederations'));
       }).catch((err: unknown) => swallowNonFatal('contracts-federations', err));
@@ -731,7 +745,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
       live = false;
       chrome.storage.onChanged.removeListener(onChanged);
     };
-  }, [isOptionsPage]);
+  }, [isOptionsPage, cosignerKeys]);
 
   /** What each held message names (contract or federation), read from its frame. */
   const messageRefs = useMemo(() => {
@@ -788,19 +802,25 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
   const chainRef = useRef<PassportContractChain | null>(null);
   const chainBrokenRef = useRef(false);
   const chainQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** Bumped on every unlock, lock, and seed change: a write started under an older one is not shown. */
+  const chainGenRef = useRef(0);
+  const chainMasterRef = useRef<string | null>(null);
 
-  /** Apply `change` to the latest chain, one change at a time, and save the result. */
+  /**
+   * Apply `change` to the latest stored chain (whichever page wrote it) and
+   * save it in one transaction. A write that finishes after Passport locked
+   * (or switched seed) stays stored but is not shown or published here.
+   */
   const updateStatechain = (change: (chain: PassportContractChain) => PassportContractChain): Promise<PassportContractChain> => {
+    const gen = chainGenRef.current;
+    const master = chainMasterRef.current;
     const run = chainQueueRef.current.then(async () => {
-      const current = chainRef.current;
-      if (!current) throw new Error('Unlock Passport to use Messages.');
-      if (chainBrokenRef.current) throw new Error('Your Passport contract did not verify; it is read-only.');
-      const next = change(current);
-      if (next !== current) {
-        await savePassportContract(next);
-        chainRef.current = next;
-        setStatechain(next);
-      }
+      if (master && gen === chainGenRef.current && chainBrokenRef.current) throw new Error('Your Passport contract did not verify; it is read-only.');
+      if (!master || !chainRef.current || gen !== chainGenRef.current) throw new Error('Unlock Passport to use Messages.');
+      const { chain: next } = await updatePassportContract(master, change);
+      if (gen !== chainGenRef.current) return next;
+      chainRef.current = next;
+      setStatechain(next);
       return next;
     });
     chainQueueRef.current = run.catch(() => undefined);
@@ -818,21 +838,31 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
 
   useEffect(() => {
     let cancelled = false;
+    chainGenRef.current += 1;
+    chainMasterRef.current = masterXprv;
     chainRef.current = null;
+    chainBrokenRef.current = false;
     setStatechain(null);
     setStatechainProblem(null);
     if (!masterXprv || !passportContractAvailable()) return;
     const master = masterXprv;
     chainQueueRef.current = chainQueueRef.current.then(async () => {
-      const { chain, created } = await loadPassportContract(master);
+      let loaded: PassportContractChain;
+      try {
+        loaded = (await loadPassportContract(master)).chain;
+      } catch (err: unknown) {
+        // A stored record that does not read is left alone, and nothing writes over it.
+        if (cancelled) return;
+        chainBrokenRef.current = true;
+        setStatechainProblem(err instanceof Error ? err.message : String(err));
+        return;
+      }
       if (cancelled) return;
-      const check = verifyPassportContract(chain, master);
+      const check = verifyPassportContract(loaded, master);
       chainBrokenRef.current = !check.ok;
       setStatechainProblem(check.ok ? null : `Entry ${check.index + 1}: ${check.error}`);
-      if (created) await savePassportContract(chain);
-      if (cancelled) return;
-      chainRef.current = chain;
-      setStatechain(chain);
+      chainRef.current = loaded;
+      setStatechain(loaded);
     }).catch((err: unknown) => swallowNonFatal('passport-contract-load', err));
     return () => { cancelled = true; };
   }, [masterXprv]);
@@ -853,7 +883,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
   useEffect(() => {
     const session = typeof chrome !== 'undefined' && chrome.storage ? chrome.storage.session : undefined;
     if (!session) return;
-    if (statechain && !statechainProblem) {
+    if (statechain && !statechainProblem && masterXprv) {
       void session.set({ [FABRIC_MESH_LOCAL_CONTRACT_KEY]: localContractSummary(statechain, settings.shareAlias) })
         .catch((err: unknown) => swallowNonFatal('mesh-local-contract', err));
     } else if (storageHydrated && !masterXprv) {
@@ -1085,6 +1115,17 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
       }
       if (cancelled) return;
       const latest = syncRef.current;
+      if (!restored.vault && latest.vault) {
+        // Erased (or logged out) on another surface: drop the vault here too, so
+        // the next save from this page writes the erase instead of undoing it.
+        setVault(null);
+        setMasterXprv(null);
+        setSelectedKey(null);
+        setBalances({});
+        setSettings(restored.settings);
+        setState('initial');
+        return;
+      }
       if (stableJson(next) !== stableJson(latest.settings)) setSettings(next);
       if (restored.vault && stableJson(restored.vault) !== stableJson(latest.vault)) setVault(restored.vault);
     };
@@ -1304,6 +1345,8 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
 
       await privateSet(STORAGE_KEY, state);
       await privateRemove(SETTINGS_SECRETS_KEY);
+      // The vault is gone, so are the addresses and pending spends it handed out.
+      await eraseAddressBooks().catch((err: unknown) => swallowNonFatal('erase-address-books', err));
       secretsSealedRef.current = false;
 
       setState('initial');
@@ -1558,25 +1601,32 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
         adopted = result.adopted;
         return result.chain;
       });
-      if (!adopted) {
-        setAdoptNotice({ ok: true, text: 'This message is already in your Statechain.' });
-        return;
-      }
+      // A multi-sig invitation for this account's cosigner key also goes to Federations, to accept or decline
+      // there. Delivery is tried again when an adopted invitation is pasted again.
       let extra = '';
-      // A multi-sig invitation for this account's cosigner key also goes to Federations, to accept or decline there.
       if (kind.kind === 'FederationInvite' && signingIdentity && kind.invitees.includes(xOnlyPubkey(signingIdentity.cosignerPubkey || '') || '')) {
         if (cosignerHex && activeHubBase) {
           try {
             const member = await loadFederationMember(activeHubBase, cosignerHex);
-            member.receive(r.uri);
-            await saveFederationMember(member);
-            extra = ' The invitation is waiting in Wallet → Federations: accept or decline it there.';
+            if (member.knowsInvite(r.uri)) {
+              extra = ' The invitation is waiting in Wallet → Federations: accept or decline it there.';
+            } else if (!member.receive(r.uri)) {
+              extra = ' Federations did not take it: it does not name this account\'s cosigner key.';
+            } else if (await saveFederationMember(member)) {
+              extra = ' The invitation is waiting in Wallet → Federations: accept or decline it there.';
+            } else {
+              extra = ' Passport could not save it for Wallet → Federations; paste it again to retry.';
+            }
           } catch (err: unknown) {
-            extra = ` Federations could not take it: ${err instanceof Error ? err.message : String(err)}.`;
+            extra = ` Federations could not take it: ${err instanceof Error ? err.message : String(err)}. Paste it again to retry.`;
           }
         } else {
           extra = ' Choose a Fabric node in Settings to answer it in Wallet → Federations.';
         }
+      }
+      if (!adopted) {
+        setAdoptNotice({ ok: true, text: `This message is already in your Statechain.${extra}` });
+        return;
       }
       setAdoptNotice({ ok: true, text: `Adopted into your Statechain (clock ${chain.state.clock}).${extra}` });
     } catch (err: unknown) {
@@ -2504,7 +2554,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
                     try { return hasMessage(statechain, frameId(readFabricResult.uri)); } catch (_) { return false; }
                   })();
                   if (already) {
-                    return (
+                    const open = (
                       <Button
                         color="teal"
                         type="button"
@@ -2515,6 +2565,22 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
                           setState('messages');
                         }}
                       />
+                    );
+                    if (!kind || kind.kind !== 'FederationInvite') return open;
+                    // An invitation adopted earlier whose delivery to Federations failed can be delivered again.
+                    return (
+                      <>
+                        {open}
+                        <Button
+                          color="green"
+                          type="button"
+                          icon="users"
+                          content="Deliver to Wallet → Federations"
+                          loading={isAdopting}
+                          disabled={isAdopting || kind.expired}
+                          onClick={() => void handleAdoptMessage(readFabricResult)}
+                        />
+                      </>
                     );
                   }
                   return (

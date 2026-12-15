@@ -46,12 +46,24 @@ export interface LightClientNode {
  * have both, so their tips can be compared; testnet4 and signet have one.
  */
 export const DEFAULT_LIGHT_CLIENT_NODES: LightClientNode[] = [
-  { id: 'mempool-mainnet', url: 'https://mempool.space/api', network: 'mainnet', operator: 'mempool.space', isActive: true },
-  { id: 'blockstream-mainnet', url: 'https://blockstream.info/api', network: 'mainnet', operator: 'blockstream.info', isActive: true },
-  { id: 'mempool-testnet', url: 'https://mempool.space/testnet/api', network: 'testnet', operator: 'mempool.space', isActive: true },
-  { id: 'blockstream-testnet', url: 'https://blockstream.info/testnet/api', network: 'testnet', operator: 'blockstream.info', isActive: true },
-  { id: 'mempool-testnet4', url: 'https://mempool.space/testnet4/api', network: 'testnet4', operator: 'mempool.space', isActive: true },
-  { id: 'mempool-signet', url: 'https://mempool.space/signet/api', network: 'signet', operator: 'mempool.space', isActive: true }
+  {
+    id: 'mempool-mainnet', url: 'https://mempool.space/api', network: 'mainnet', operator: 'mempool.space', isActive: true
+  },
+  {
+    id: 'blockstream-mainnet', url: 'https://blockstream.info/api', network: 'mainnet', operator: 'blockstream.info', isActive: true
+  },
+  {
+    id: 'mempool-testnet', url: 'https://mempool.space/testnet/api', network: 'testnet', operator: 'mempool.space', isActive: true
+  },
+  {
+    id: 'blockstream-testnet', url: 'https://blockstream.info/testnet/api', network: 'testnet', operator: 'blockstream.info', isActive: true
+  },
+  {
+    id: 'mempool-testnet4', url: 'https://mempool.space/testnet4/api', network: 'testnet4', operator: 'mempool.space', isActive: true
+  },
+  {
+    id: 'mempool-signet', url: 'https://mempool.space/signet/api', network: 'signet', operator: 'mempool.space', isActive: true
+  }
 ];
 
 /** Easiest target Bitcoin allows on mainnet / testnets (difficulty 1). */
@@ -220,9 +232,13 @@ export async function checkNodeTip (node: LightClientNode, fetchImpl: FetchLike 
     const header = await getText(fetchImpl, `${node.url}/block/${hash}/header`);
     const checked = checkHeaderWork(header, node.network, hash);
     if (!checked.ok) throw new Error(checked.error);
-    return { node, ok: true, height: Number.isFinite(height) ? height : null, hash, error: null };
+    return {
+      node, ok: true, height: Number.isFinite(height) ? height : null, hash, error: null
+    };
   } catch (e: unknown) {
-    return { node, ok: false, height: null, hash: null, error: e instanceof Error ? e.message : String(e) };
+    return {
+      node, ok: false, height: null, hash: null, error: e instanceof Error ? e.message : String(e)
+    };
   }
 }
 
@@ -242,7 +258,9 @@ export async function checkAgreement (nodes: LightClientNode[], network: LightCl
   const good = reports.filter((r) => r.ok && r.height != null);
   const heights = good.map((r) => Number(r.height));
   const agree = good.length > 0 && Math.max(...heights) - Math.min(...heights) <= slack;
-  return { network, reports, operators: new Set(good.map((r) => r.node.operator)).size, agree };
+  return {
+    network, reports, operators: new Set(good.map((r) => r.node.operator)).size, agree
+  };
 }
 
 /**
@@ -261,9 +279,13 @@ export async function verifyTransactionInclusion (node: LightClientNode, txid: s
     const checked = checkHeaderWork(header, node.network, blockHash);
     if (!checked.ok) throw new Error(checked.error);
     if (!checkMerkleProof(txid, proof, checked.header.merkleRoot)) throw new Error('Merkle proof does not match the block header');
-    return { ok: true, height, blockHash, error: null };
+    return {
+      ok: true, height, blockHash, error: null
+    };
   } catch (e: unknown) {
-    return { ok: false, height: null, blockHash: null, error: e instanceof Error ? e.message : String(e) };
+    return {
+      ok: false, height: null, blockHash: null, error: e instanceof Error ? e.message : String(e)
+    };
   }
 }
 
@@ -293,12 +315,24 @@ export async function verifyWithLightClients (
 ): Promise<{ ok: boolean; height: number | null; server: string | null; error: string | null }> {
   const candidates = lightClientNetworksFor(network)
     .flatMap((n) => nodes.filter((node) => node.isActive && node.network === n));
-  if (!candidates.length) return { ok: false, height: null, server: null, error: 'No light client servers for this network' };
+  if (!candidates.length) {
+    return {
+      ok: false, height: null, server: null, error: 'No light client servers for this network'
+    };
+  }
   let error: string | null = null;
   for (const node of candidates) {
+    // One server at a time: stop at the first proof that checks out.
+    // eslint-disable-next-line no-await-in-loop
     const result = await verifyTransactionInclusion(node, txid, fetchImpl);
-    if (result.ok) return { ok: true, height: result.height, server: node.operator, error: null };
+    if (result.ok) {
+      return {
+        ok: true, height: result.height, server: node.operator, error: null
+      };
+    }
     error = `${node.operator}: ${result.error}`;
   }
-  return { ok: false, height: null, server: null, error };
+  return {
+    ok: false, height: null, server: null, error
+  };
 }

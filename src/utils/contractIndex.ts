@@ -142,7 +142,9 @@ function federationSummary (record: FederationRecord, memberKey: string): Contra
   };
 }
 
-const ROLE_RANK: Record<ContractRole, number> = { owner: 0, member: 1, invited: 2, participant: 3, declined: 4 };
+const ROLE_RANK: Record<ContractRole, number> = {
+  owner: 0, member: 1, invited: 2, participant: 3, declined: 4
+};
 
 export interface ContractIndexInput {
   passport: {
@@ -204,9 +206,13 @@ export function buildContractIndex (input: ContractIndexInput): ContractEntry[] 
     const id = refs.federationId || refs.contractId;
     if (!id || (input.passport && id === input.passport.id)) continue;
     const kind: ContractKind = refs.federationId ? 'federation' : 'application';
-    const entry = out.get(id) || { id, kind, name: null, role: 'participant' as ContractRole, messages: [], lastAt: null };
+    const entry = out.get(id) || {
+      id, kind, name: null, role: 'participant' as ContractRole, messages: [], lastAt: null
+    };
     if (!entry.messages.some((m) => m.id === record.id)) {
-      entry.messages.push({ id: record.id, title: record.title, label: record.label, author: record.author, at: record.created || record.adoptedAt });
+      entry.messages.push({
+        id: record.id, title: record.title, label: record.label, author: record.author, at: record.created || record.adoptedAt
+      });
     }
     entry.name = entry.name || refs.name;
     entry.lastAt = later(entry.lastAt, record.adoptedAt);

@@ -12,7 +12,9 @@ import {
 } from '../fabric/fabricWebRTCPeering';
 import { tryParseNotifiableFabricFrame } from '../fabric/fabricWireNotify';
 import { swallowNonFatal } from '../utils/nonFatal';
-import { PassportMeshPeer, type LocalContractSummary, type MeshChannelBinding, type PassportMeshPeerStatus } from '../fabric/passportMeshPeer';
+import {
+  PassportMeshPeer, type LocalContractSummary, type MeshChannelBinding, type PassportMeshPeerStatus
+} from '../fabric/passportMeshPeer';
 import type { MeshKeyMaterial } from '../fabric/meshKey';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -91,7 +93,9 @@ function channelBinding (pc: RTCPeerConnection): MeshChannelBinding | null {
 }
 
 function dropChannel (peerId: string, reason: string): void {
-  notifyBg({ type: 'MESH_PEER', event: 'refused', peerId, reason, hubAddress: hubAddressActive || '' });
+  notifyBg({
+    type: 'MESH_PEER', event: 'refused', peerId, reason, hubAddress: hubAddressActive || ''
+  });
   meshDropPeerConnection(peerId);
 }
 
@@ -163,7 +167,9 @@ function sendSignal (toPeerId: string, signal: object): void {
 const MAX_SEEN_FRAMES = 512;
 const seenFrames = new Set<string>();
 
+/** Two 32-bit FNV-style hashes of a frame, for the replay filter (not security). */
 function frameKey (b64: string): string {
+  /* eslint-disable no-bitwise -- 32-bit hash arithmetic */
   let a = 0x811c9dc5;
   let b = 0x01000193;
   for (let i = 0; i < b64.length; i++) {
@@ -171,6 +177,7 @@ function frameKey (b64: string): string {
     a = Math.imul(a ^ c, 0x01000193) >>> 0;
     b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
   }
+  /* eslint-enable no-bitwise */
   return `${b64.length}:${a.toString(16)}:${b.toString(16)}`;
 }
 
@@ -223,7 +230,9 @@ function attachDataChannel (peerId: string, dc: RTCDataChannel, entry: PeerEntry
     localPeer.closeChannel(peerId);
     pushStatus();
     if (pubkey) {
-      notifyBg({ type: 'MESH_PEER', event: 'disconnected', peerId, pubkey, hubAddress: hubAddressActive || '' });
+      notifyBg({
+        type: 'MESH_PEER', event: 'disconnected', peerId, pubkey, hubAddress: hubAddressActive || ''
+      });
     }
   };
   dc.onmessage = (ev) => {
@@ -243,7 +252,9 @@ function attachDataChannel (peerId: string, dc: RTCDataChannel, entry: PeerEntry
         sendFrames(dc, got.send);
         if (got.established) {
           pushStatus();
-          notifyBg({ type: 'MESH_PEER', event: 'connected', peerId, pubkey: got.established, hubAddress: hubAddressActive || '' });
+          notifyBg({
+            type: 'MESH_PEER', event: 'connected', peerId, pubkey: got.established, hubAddress: hubAddressActive || ''
+          });
         }
         return;
       }
@@ -516,7 +527,9 @@ export function startMeshSignaling (hubAddress: string): void {
   }
   const url = fabricSignalingWebSocketUrl(hubAddress, '/');
   if (!url) {
-    notifyBg({ type: 'MESH_SIGNALING', event: 'error', hubAddress, detail: 'Invalid hub address' });
+    notifyBg({
+      type: 'MESH_SIGNALING', event: 'error', hubAddress, detail: 'Invalid hub address'
+    });
     return;
   }
 

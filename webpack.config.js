@@ -3,7 +3,6 @@
 const fs = require('fs');
 const path = require('path');
 const webpack = require('webpack');
-const packageJson = require('./package.json');
 
 /** Themes + fonts for `@fabric/http` Semantic (Fomantic); CSS uses `url(themes/fabric/...)` relative to `css/*.css`. */
 const FABRIC_HTTP_PKG = path.resolve(__dirname, 'node_modules/@fabric/http');
@@ -83,6 +82,7 @@ const HtmlWebpackPlugin = require('html-webpack-plugin');
 const CopyPlugin = require('copy-webpack-plugin');
 const ProgressBar = require('progress-bar-webpack-plugin');
 const TerserPlugin = require('terser-webpack-plugin');
+const packageJson = require('./package.json');
 
 module.exports = (env, argv) => {
   const passportCore = resolveFabricPassportCoreRoot();

@@ -174,7 +174,9 @@ function cleanAs (as: unknown): PresentedIdentity | null {
   if (!a || !Number.isInteger(a.account) || typeof a.network !== 'string') return null;
   const identity = a.identity === 'main' || a.identity === 'pairwise' || a.identity === 'linked' ? a.identity : null;
   if (!identity) return null;
-  return { account: Number(a.account), network: a.network, identity, pubkey: typeof a.pubkey === 'string' ? a.pubkey : null };
+  return {
+    account: Number(a.account), network: a.network, identity, pubkey: typeof a.pubkey === 'string' ? a.pubkey : null
+  };
 }
 
 /** Fold every record into one row per peer, most recently active first. */
@@ -226,7 +228,9 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
     if (record.name && !entry.name) entry.name = record.name;
     const origins = Array.isArray(record.origins) && record.origins.length ? record.origins : [null];
     for (const origin of origins) {
-      addLink(entry, { kind: 'peer', origin, first: record.first, last: record.last, as: cleanAs(record.as) });
+      addLink(entry, {
+        kind: 'peer', origin, first: record.first, last: record.last, as: cleanAs(record.as)
+      });
     }
   }
   for (const signer of input.signers || []) {
@@ -247,11 +251,15 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
   for (const [origin, record] of Object.entries(input.sites || {})) {
     if (!record || !peerKey(record.key)) continue;
     const entry = row(record.key || null, origin);
-    addLink(entry, { kind: 'site', origin, first: record.first, last: record.last, as: siteAs(record) });
+    addLink(entry, {
+      kind: 'site', origin, first: record.first, last: record.last, as: siteAs(record)
+    });
   }
   for (const [origin, record] of Object.entries(input.registrations || {})) {
     if (!record || !peerKey(record.key)) continue;
-    addLink(row(record.key, origin), { kind: 'relay', origin, first: record.first, last: record.last, as: cleanAs(record.as) });
+    addLink(row(record.key, origin), {
+      kind: 'relay', origin, first: record.first, last: record.last, as: cleanAs(record.as)
+    });
   }
   for (const session of input.sessions || []) {
     if (!peerKey(session.peer)) continue;
@@ -267,11 +275,15 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
   const keyless = (origin: string) => rows.get(byOrigin.get(origin) || '') || row(null, origin);
   for (const [origin, record] of Object.entries(input.sites || {})) {
     if (!record || peerKey(record.key)) continue;
-    addLink(keyless(origin), { kind: 'site', origin, first: record.first, last: record.last, as: siteAs(record) });
+    addLink(keyless(origin), {
+      kind: 'site', origin, first: record.first, last: record.last, as: siteAs(record)
+    });
   }
   for (const [origin, record] of Object.entries(input.registrations || {})) {
     if (!record || peerKey(record.key)) continue;
-    addLink(keyless(origin), { kind: 'relay', origin, first: record.first, last: record.last, as: cleanAs(record.as) });
+    addLink(keyless(origin), {
+      kind: 'relay', origin, first: record.first, last: record.last, as: cleanAs(record.as)
+    });
   }
   const hub = (raw: string, builtIn: boolean) => {
     const origin = raw.startsWith('*.') ? raw : originOf(raw);
@@ -293,8 +305,7 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
   for (const entry of rows.values()) {
     entry.links.sort((a, b) => (b.last || 0) - (a.last || 0));
   }
-  return [...rows.values()].sort((a, b) =>
-    (b.sessions.length || b.mesh ? 1 : 0) - (a.sessions.length || a.mesh ? 1 : 0) ||
+  return [...rows.values()].sort((a, b) => (b.sessions.length || b.mesh ? 1 : 0) - (a.sessions.length || a.mesh ? 1 : 0) ||
     (b.relay ? 1 : 0) - (a.relay ? 1 : 0) ||
     (b.last || 0) - (a.last || 0) ||
     a.id.localeCompare(b.id));
@@ -302,7 +313,9 @@ export function buildPeerBook (input: PeerBookInput): PeerEntry[] {
 
 function siteAs (record: SiteSignInRecord): PresentedIdentity | null {
   if (!Number.isInteger(record.account) || typeof record.network !== 'string') return null;
-  return { account: Number(record.account), network: record.network, identity: record.identity, pubkey: record.pubkey || null };
+  return {
+    account: Number(record.account), network: record.network, identity: record.identity, pubkey: record.pubkey || null
+  };
 }
 
 /** What a peer can tie together, in one sentence, or null when it saw at most one key. */
@@ -346,7 +359,9 @@ export async function rememberRegistration (master: string, origin: string, key:
   if (!master || typeof chrome === 'undefined') return;
   const all = await readRegistrations(master);
   const prev = all[origin];
-  all[origin] = { key: peerKey(key), first: prev ? prev.first : now, last: now, as };
+  all[origin] = {
+    key: peerKey(key), first: prev ? prev.first : now, last: now, as
+  };
   await writeRegistrations(master, all);
 }
 

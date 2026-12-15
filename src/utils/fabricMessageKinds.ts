@@ -314,7 +314,7 @@ export function classifyFabricFrame (
   }
 
   // Text, as Create Message makes it.
-  const content = object && typeof object.content === 'string' ? object.content : (typeof body.content === 'string' ? body.content : null);
+  const content = [object && object.content, body.content].find((value) => typeof value === 'string') ?? null;
   if (content != null) {
     const firstLine = content.split('\n')[0].trim();
     set('Text', firstLine.length > 60 ? `${firstLine.slice(0, 57)}…` : (firstLine || 'Text message'));

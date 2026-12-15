@@ -60,15 +60,16 @@ export function withSignIn (
   const origins = prev ? prev.origins.filter((o) => o !== origin) : [];
   if (origin) origins.unshift(origin);
   const cleanName = name != null ? String(name).trim().slice(0, MAX_NAME_CHARS) || null : null;
-  const next: Record<string, KnownPeer> = Object.assign({}, peers, {
+  const next: Record<string, KnownPeer> = {
+    ...peers,
     [id]: {
       first: prev ? prev.first : now,
       last: now,
-      name: cleanName != null ? cleanName : (prev ? prev.name : null),
+      name: cleanName ?? (prev ? prev.name : null),
       origins: origins.slice(0, MAX_ORIGINS_PER_PEER),
       as: as || (prev ? prev.as || null : null)
     }
-  });
+  };
   return Object.fromEntries(Object.entries(next).sort((a, b) => b[1].last - a[1].last).slice(0, MAX_PEERS));
 }
 
