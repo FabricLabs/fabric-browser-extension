@@ -14,6 +14,7 @@ import { deriveMeshKey, meshHandshakeAvailable, type MeshKeyMaterial } from '../
 import { dropSignInsOnLock, dropTabPending } from './fabricSiteLoginRuntime';
 import { initIdentityOutband } from './identityOutband';
 import { swallowNonFatal } from '../utils/nonFatal';
+import { isOffscreenMeshSender } from '../utils/meshPortSender';
 import { startFileStorage, tickFileStorage } from '../features/fileStorage';
 
 declare const __FABRIC_ACTION_DEBUG_URL__: string;
@@ -146,6 +147,11 @@ async function syncMeshFromStorage (): Promise<void> {
 
 function registerMeshPort (port: chrome.runtime.Port): void {
   if (port.name !== 'fabric-mesh-runtime') return;
+  if (!isOffscreenMeshSender(port.sender, chrome.runtime.id, chrome.runtime.getURL(OFFSCREEN_PATH))) {
+    console.warn('[FABRIC:BG] refused a mesh port from outside the offscreen document');
+    try { port.disconnect(); } catch (err: unknown) { swallowNonFatal('mesh-port-refuse', err); }
+    return;
+  }
   meshPort = port;
   port.onDisconnect.addListener(() => {
     meshPort = null;

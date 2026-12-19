@@ -329,6 +329,12 @@ export function handleFabricRuntimeMessage (
   }
 
   if (m.type === 'FABRIC_HUB_UNREGISTER_MESH' && typeof m.pageOrigin === 'string') {
+    // As for registration: the origin the browser reports for the frame, not only the one it names.
+    const senderOrigin = sender.tab ? originOfSender(sender) : m.pageOrigin;
+    if (senderOrigin !== m.pageOrigin) {
+      sendResponse({ ok: false, error: 'origin_mismatch' });
+      return false;
+    }
     void privateGet(FABRIC_MESH_HUB_REGISTRATION_KEY).then((got) => {
       const cur = got as Record<string, unknown> | undefined;
       if (!cur) {

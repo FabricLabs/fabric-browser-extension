@@ -1,7 +1,7 @@
 $ npm i --allow-git=all
 npm warn deprecated whatwg-encoding@2.0.0: Use @exodus/bytes instead for a more spec-conformant and faster implementation
 
-added 916 packages, and audited 917 packages in 2m
+added 914 packages, and audited 915 packages in 25s
 
 202 packages are looking for funding
   run `npm fund` for details
