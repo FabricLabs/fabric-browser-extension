@@ -356,8 +356,6 @@ interface StorageState {
   settings: Settings;
 }
 
-type IdentityDebugPanelState = StorageState | { error: string };
-
 function readStorageState (raw: unknown): { vault: AccountVault | null; settings: Settings } {
   const o = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   return {
@@ -385,126 +383,6 @@ const timeAgo = (date: string) => {
   interval = seconds / 60;
   if (interval > 1) return Math.floor(interval) + ' minutes ago';
   return Math.floor(seconds) + ' seconds ago';
-};
-
-/** POST target: bitcoind root, or Hub `.../services/bitcoin` JSON-RPC. */
-function getBitcoinRpcPostUrl (connectionString: string): string {
-  const base = new URL(connectionString);
-  const path = (base.pathname || '').replace(/\/+$/, '');
-  if (path && path !== '/') {
-    return `${base.origin}${path}`;
-  }
-  return base.origin;
-}
-
-function buildBitcoinRpcHeaders (connectionString: string): Record<string, string> {
-  const url = new URL(connectionString);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (url.username || url.password) {
-    headers.Authorization = `Basic ${btoa(`${url.username}:${url.password}`)}`;
-  }
-  return headers;
-}
-
-function getActiveBitcoinNode (nodes: BitcoinNode[]): BitcoinNode | null {
-  return nodes.find(n => n.isActive) ?? null;
-}
-
-// Add function to make RPC requests
-const makeRPCRequest = async (node: BitcoinNode, method: string, params: unknown[]): Promise<unknown> => {
-  const headers = buildBitcoinRpcHeaders(node.connectionString);
-  const postUrl = getBitcoinRpcPostUrl(node.connectionString);
-
-  try {
-    const response = await fetch(postUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 'test',
-        method,
-        params
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`);
-    }
-
-    const data = await response.json();
-    if (data.error) {
-      throw new Error(data.error.message || 'RPC Error');
-    }
-
-    return data.result;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('Failed to fetch')) {
-      throw new Error('Could not connect to Bitcoin node. Please ensure bitcoind is running.');
-    }
-    throw error;
-  }
-};
-
-// Add wallet management functions
-const ensureWalletLoaded = async (node: BitcoinNode): Promise<string> => {
-  try {
-    // Try to load the default wallet first
-    try {
-      await makeRPCRequest(node, 'loadwallet', ['default']);
-      return 'default';
-    } catch (error) {
-      // If wallet doesn't exist, create it
-      if (error instanceof Error && error.message.includes('not found')) {
-        try {
-          // Create a new descriptor wallet (default in newer versions)
-          await makeRPCRequest(node, 'createwallet', [
-            'default',     // wallet_name
-            false,         // disable_private_keys
-            false,         // blank
-            '',           // passphrase
-            true,         // avoid_reuse
-            true,         // descriptors - use descriptor wallet (SQLite)
-            true          // load_on_startup
-          ]);
-          return 'default';
-        } catch (createError) {
-          // If wallet already exists but couldn't be loaded, try unloading first
-          if (createError instanceof Error && createError.message.includes('already exists')) {
-            await makeRPCRequest(node, 'unloadwallet', ['default']);
-            await makeRPCRequest(node, 'loadwallet', ['default']);
-            return 'default';
-          }
-          throw createError;
-        }
-      }
-
-      // If default wallet can't be loaded/created, try listing available wallets
-      const walletsRaw = await makeRPCRequest(node, 'listwallets', []);
-      if (Array.isArray(walletsRaw) && walletsRaw.length > 0) {
-        const firstWallet = walletsRaw[0];
-        if (typeof firstWallet === 'string') {
-          return firstWallet;
-        }
-      }
-
-      // If no wallets available, create a new one with timestamp
-      const timestamp = new Date().getTime();
-      const walletName = `wallet_${timestamp}`;
-      await makeRPCRequest(node, 'createwallet', [
-        walletName,    // wallet_name
-        false,         // disable_private_keys
-        false,         // blank
-        '',           // passphrase
-        true,         // avoid_reuse
-        true,         // descriptors - use descriptor wallet (SQLite)
-        true          // load_on_startup
-      ]);
-      return walletName;
-    }
-  } catch (error) {
-    console.error('Wallet management error:', error);
-    throw new Error('Failed to ensure wallet is loaded: ' + (error instanceof Error ? error.message : 'Unknown error'));
-  }
 };
 
 /** Same JSON for the same data, whatever the key order. */
@@ -556,8 +434,6 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
   });
   /** Balance per account pair (`network:account`), BTC. */
   const [balances, setBalances] = useState<Record<string, string>>({});
-  const [debugInfo, setDebugInfo] = useState<IdentityDebugPanelState | null>(null);
-  const [showDebug, setShowDebug] = useState<boolean>(false);
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [confirmationSeed, setConfirmationSeed] = useState<string>('');
   const [confirmationPassword, setConfirmationPassword] = useState<string>('');
@@ -1185,22 +1061,6 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
     saveState();
   }, [vault, settings, storageHydrated, secretsPhase, masterXprv]);
 
-  useEffect(() => {
-    const loadDebugInfo = async () => {
-      try {
-        const savedState = await privateGet(STORAGE_KEY);
-
-        if (savedState) {
-          setDebugInfo(savedState);
-        }
-      } catch (error) {
-        console.error('Failed to load debug info:', error);
-        setDebugInfo({ error: 'Failed to load storage' });
-      }
-    };
-    loadDebugInfo();
-  }, []);
-
   const handleDerivationPasswordEntry = () => {
     // If password is empty, show warning
     if (!password.trim()) {
@@ -1665,32 +1525,6 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
         return;
       }
 
-      try {
-        const rpcNode = getActiveBitcoinNode(settings.bitcoinNodes);
-        if (!rpcNode) {
-          throw new Error('No active Bitcoin node. Open Settings and enable one under Bitcoin Nodes.');
-        }
-        const walletName = await ensureWalletLoaded(rpcNode);
-        console.log('Using wallet:', walletName);
-
-        const addressRaw = await makeRPCRequest(rpcNode, 'getnewaddress', ['message-signing', 'legacy']);
-        if (typeof addressRaw !== 'string' || !addressRaw.trim()) {
-          throw new Error('getnewaddress returned an unexpected response from the node.');
-        }
-        const address = addressRaw;
-
-        const signatureRaw = await makeRPCRequest(rpcNode, 'signmessage', [address, messageToSign]);
-        if (typeof signatureRaw !== 'string') {
-          throw new Error('signmessage returned an unexpected response from the node.');
-        }
-        setSignature(signatureRaw);
-        setPubkeyToVerify(address);
-        setShowSignature(true);
-        return;
-      } catch (rpcErr) {
-        console.warn('Bitcoin RPC signing failed:', rpcErr);
-      }
-
       if (!selectedIdentity.isCurrent) {
         throw new Error('Only the current account signs. Switch to this account first.');
       }
@@ -1732,26 +1566,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
         return;
       }
 
-      try {
-        const rpcNode = getActiveBitcoinNode(settings.bitcoinNodes);
-        if (!rpcNode) {
-          setVerificationResult(
-            'No active Bitcoin node. Enable one in Settings, or use a legacy/bc1 address or compressed pubkey for local verify.'
-          );
-          return;
-        }
-        await ensureWalletLoaded(rpcNode);
-        const verifyRaw = await makeRPCRequest(rpcNode, 'verifymessage', [
-          pubkeyToVerify,
-          signatureToVerify,
-          messageToVerify
-        ]);
-        const isValid = verifyRaw === true;
-        setVerificationResult(isValid ? 'Signature is valid (via RPC).' : 'Signature is invalid (via RPC).');
-      } catch (error) {
-        console.error('Failed to verify message via RPC:', error);
-        setVerificationResult('Verification failed: ' + (error instanceof Error ? error.message : 'Unknown error'));
-      }
+      setVerificationResult('Enter a compressed public key (02… or 03…) or a legacy or bc1 address.');
     } catch (error) {
       console.error('Failed to verify message:', error);
       setVerificationResult('Verification failed: ' + (error instanceof Error ? error.message : 'Unknown error'));
@@ -2629,7 +2444,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
               <label>Bitcoin address (Core) or compressed public key (hex)</label>
               <Input
                 type="text"
-                placeholder="Legacy address for verifymessage, or 02/03… for local verify"
+                placeholder="Legacy or bc1 address, or 02/03… public key"
                 value={pubkeyToVerify}
                 onChange={(e) => setPubkeyToVerify(e.target.value)}
               />
@@ -3715,7 +3530,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
           </Button>
           <p style={{ fontSize: '0.8em', color: 'rgba(255,255,255,0.55)', marginTop: '0.5em', marginBottom: 0 }}>
             Registers this account&rsquo;s identity key with your Fabric Relay ({activeHubBase || 'none set'}), so it can
-            send you group invitations, proposals, and chat. Choose the relay under Settings → Fabric.
+            send you group invitations, proposals, and chat. The relay&rsquo;s operator can tie that key to your network address. Choose the relay under Settings → Fabric.
           </p>
         </Segment>
 
@@ -4226,46 +4041,6 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
     </div>
   );
 
-  const renderDebugInfo = () => {
-    if (process.env.NODE_ENV !== 'development') return null;
-
-    const browserStorage = {
-      current: vault ? vault.current : null,
-      locked,
-      accounts: publicIdentities(vault),
-      settings: settings
-    };
-
-    return (
-      <Message size="small" className="fade-in" style={{ marginBottom: '1em' }}>
-        <Message.Header>
-          Debug Info
-          <Button
-            size="mini"
-            floated="right"
-            icon={showDebug ? 'eye slash' : 'eye'}
-            onClick={() => setShowDebug(!showDebug)}
-            style={{ marginLeft: '1em' }}
-          />
-        </Message.Header>
-        {showDebug && (
-          <Message.Content>
-            <p>Browser Storage:</p>
-            <pre style={{
-              fontSize: '0.8em',
-              wordBreak: 'break-all',
-              whiteSpace: 'pre-wrap',
-              fontFamily: 'monospace',
-              color: '#666'
-            }}>
-              {JSON.stringify(browserStorage, null, 2)}
-            </pre>
-          </Message.Content>
-        )}
-      </Message>
-    );
-  };
-
   const renderConfirmationState = () => (
     <Message className="fade-in">
       <Message.Header>Confirm and Lock</Message.Header>
@@ -4755,6 +4530,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
       const base = activeNode.hubAddress.replace(/\/+$/, '');
       const res = await fetch(`${base}/services/rpc`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'GetNetworkStatus', params: [] })
       });
@@ -4770,14 +4546,6 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
         nodeAddress: base,
         error: undefined
       });
-      try {
-        const trustedOrigin = new URL(`${base}/`).origin;
-        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          void chrome.runtime.sendMessage({ type: 'FABRIC_TRUSTED_NODE_ORIGIN', origin: trustedOrigin });
-        }
-      } catch (err: unknown) {
-        swallowNonFatal('identity-trusted-origin-message', err);
-      }
       if (currentIdentity && currentIdentity.publicKeyHex && masterXprv && vaultCurrent) {
         const as = { account: vaultCurrent.account, network: vaultCurrent.network, identity: 'main' as const, pubkey: currentIdentity.publicKeyHex };
         await rememberRegistration(masterXprv, new URL(`${base}/`).origin, r?.fabricPeerId || null, as)
@@ -4787,6 +4555,7 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
       if (currentIdentity && currentIdentity.publicKeyHex) {
         await fetch(`${base}/services/rpc`, {
           method: 'POST',
+          redirect: 'error',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({
             jsonrpc: '2.0',
@@ -4816,13 +4585,6 @@ const IdentityManager = ({ surface = 'popup' }: IdentityManagerProps = {}) => {
       }}>
         {renderView()}
         {renderUnlockScreen()}
-        <div style={{
-          marginTop: '1em',
-          paddingBottom: '1em',
-          width: '100%'
-        }}>
-          {false && renderDebugInfo()}
-        </div>
       </div>
 
       <Modal

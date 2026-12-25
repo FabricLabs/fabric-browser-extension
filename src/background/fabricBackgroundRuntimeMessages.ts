@@ -73,18 +73,11 @@ import {
 } from './encryptedDatastore';
 import { MESH_ROW_PREFIX, createMeshNotifyLimiter, receiveMeshFrame } from './meshNotifications';
 import {
-  getFabricTrafficSnapshot,
-  mergeTrustedNodeOrigin,
-  reapplyIdentityOutbandRules
-} from './identityOutband';
-import {
-  dismissPayment, payPayment, pendingPayments, receivePaymentRequest
+  dismissPayment, pendingPayments
 } from './paymentRequests';
 import {
   FABRIC_PAYMENT_DISMISS,
-  FABRIC_PAYMENT_PAY,
-  FABRIC_PAYMENTS_LIST,
-  FABRIC_RUNTIME_PAYMENT_REQUIRED
+  FABRIC_PAYMENTS_LIST
 } from '../constants/fabric402';
 import { swallowNonFatal } from '../utils/nonFatal';
 import {
@@ -122,15 +115,13 @@ const DELEGATION_HANDLERS: Record<string, (m: Record<string, unknown>) => Promis
  * extension pages only.
  */
 export const CONTENT_SCRIPT_MESSAGES: ReadonlySet<string> = new Set([
-  'CONTENT_SCRIPT_LOADED',
   'FABRIC_HUB_REGISTER_MESH',
   'FABRIC_HUB_UNREGISTER_MESH',
   FABRIC_RUNTIME_PASSPORT_CHALLENGE,
   FABRIC_RUNTIME_PASSPORT_PEER_CONNECT,
   FABRIC_RUNTIME_PASSPORT_PEER_CALL,
   FABRIC_RUNTIME_PASSPORT_PEER_AUTHORIZE,
-  FABRIC_RUNTIME_PASSPORT_PEER_CLOSE,
-  FABRIC_RUNTIME_PAYMENT_REQUIRED
+  FABRIC_RUNTIME_PASSPORT_PEER_CLOSE
 ]);
 
 /** True for this extension's own pages (popup, options, offscreen), even when opened in a tab. */
@@ -148,7 +139,6 @@ export function isExtensionPage (sender: chrome.runtime.MessageSender): boolean 
 }
 
 export interface FabricRuntimeMessageDeps {
-  fabricActionDebugUrl: string;
   syncMeshFromStorage: () => Promise<void>;
 }
 
@@ -175,60 +165,9 @@ export function handleFabricRuntimeMessage (
   const selfId = chrome.runtime.id;
   if (sender.id != null && sender.id !== selfId) return undefined;
   const m = message as Record<string, unknown>;
-  const { fabricActionDebugUrl, syncMeshFromStorage } = deps;
+  const { syncMeshFromStorage } = deps;
   const fromExtension = isExtensionPage(sender);
   if (!fromExtension && !(typeof m.type === 'string' && CONTENT_SCRIPT_MESSAGES.has(m.type))) return undefined;
-
-  if (m.type === 'CONTENT_SCRIPT_LOADED') {
-    const tabId = sender.tab?.id;
-    if (tabId != null) {
-      void chrome.tabs.sendMessage(tabId, {
-        type: 'EXTENSION_ID',
-        id: chrome.runtime.id
-      });
-    }
-    return false;
-  }
-
-  if (m.type === 'GET_EXTENSION_ID') {
-    sendResponse({ extensionId: chrome.runtime.id });
-    return false;
-  }
-
-  if (m.type === 'FABRIC_ACTION') {
-    fetch(fabricActionDebugUrl)
-      .then((r) => r.json())
-      .then((data) => sendResponse(data))
-      .catch((error: unknown) => sendResponse({
-        error: error instanceof Error ? error.message : String(error)
-      }));
-    return true;
-  }
-
-  if (m.type === 'STORE_SETTINGS') {
-    chrome.storage.local.set(m.data as object, () => sendResponse({ success: true }));
-    return true;
-  }
-
-  if (m.type === 'GET_SETTINGS') {
-    chrome.storage.local.get(null, (data) => sendResponse(data));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_DS_SET' && typeof m.key === 'string') {
-    void fabricDsSet(m.key, m.value).then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_DS_GET' && typeof m.key === 'string') {
-    void fabricDsGet(m.key).then((v) => sendResponse({ value: v })).catch((e) => sendResponse({ error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'FABRIC_DS_REMOVE' && typeof m.key === 'string') {
-    void fabricDsRemove(m.key).then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ error: String(e) }));
-    return true;
-  }
 
   {
     const stored = handleFileStorageMessage(m, sendResponse);
@@ -397,25 +336,9 @@ export function handleFabricRuntimeMessage (
     return false;
   }
 
-  /** Content script: a page answered 402 with an invoice; queue it for the popup. */
-  if (m.type === FABRIC_RUNTIME_PAYMENT_REQUIRED && !fromExtension) {
-    void receivePaymentRequest(m, sender, refreshBadge)
-      .then((queued) => sendResponse({ ok: queued }))
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
   if (m.type === FABRIC_PAYMENTS_LIST && fromExtension) {
     void pendingPayments().then((requests) => sendResponse({ ok: true, requests }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === FABRIC_PAYMENT_PAY && fromExtension && typeof m.id === 'string') {
-    void payPayment(m.id, refreshBadge).then((r) => {
-      showFabricNotification(r.ok ? 'Passport payment' : 'Passport payment failed', r.message);
-      sendResponse(r);
-    }).catch((e) => sendResponse({ ok: false, message: String(e instanceof Error ? e.message : e) }));
     return true;
   }
 
@@ -423,20 +346,6 @@ export function handleFabricRuntimeMessage (
     void dismissPayment(m.id, refreshBadge).then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
-  }
-
-  // Only Passport's own pages may mark a node trusted (Connect & register).
-  if (m.type === 'FABRIC_TRUSTED_NODE_ORIGIN' && fromExtension && typeof m.origin === 'string') {
-    void mergeTrustedNodeOrigin(m.origin)
-      .then(() => reapplyIdentityOutbandRules())
-      .then(() => sendResponse({ ok: true }))
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
-
-  if (m.type === 'GET_FABRIC_TRAFFIC_METRICS') {
-    sendResponse({ ok: true, ...getFabricTrafficSnapshot() });
-    return false;
   }
 
   /** Content script: queue a page's PASSPORT_CHALLENGE for the popup. */

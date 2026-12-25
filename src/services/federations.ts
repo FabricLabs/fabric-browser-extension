@@ -134,7 +134,7 @@ export class FederationMember {
     this.secret = Buffer.from(hex, 'hex');
     this.hubBase = String(opts.hubBase || '').replace(/\/+$/, '');
     if (!/^https?:\/\//.test(this.hubBase)) throw new Error('choose a Hub to carry federation messages');
-    this.fetchImpl = opts.fetch || ((url, init) => fetch(url, init) as any);
+    this.fetchImpl = opts.fetch || ((url, init) => fetch(url, { ...init, redirect: 'error' }) as any);
     this.now = opts.now || (() => Date.now());
     const saved = opts.state;
     const fresh = !saved || saved.type !== 'PassportFederations' || saved.pubkey !== this.pubkey;

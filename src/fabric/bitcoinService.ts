@@ -33,13 +33,14 @@ export interface FetchedJson {
 /**
  * Fetch and read the JSON body before one deadline: a node that sends headers
  * and then stalls mid-body is cut off too. A non-2xx answer still has its body
- * read (best effort) so callers can show the node's message.
+ * read (best effort) so callers can show the node's message. Redirects are
+ * refused: these requests carry the wallet's xpubs, meant for this node only.
  */
 export async function fetchJson (url: string, init: RequestInit, timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS): Promise<FetchedJson> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(url, { ...init, redirect: 'error', signal: controller.signal });
     let body: any;
     try {
       body = await res.json();

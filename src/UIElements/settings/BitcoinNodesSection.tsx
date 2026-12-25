@@ -83,7 +83,7 @@ const NETWORK_LABELS: Record<LightClientNetwork, string> = {
 /** Whether an edge node's origin answers as a Fabric node (`/services/peering`). */
 async function probeFabricNode (connectionString: string): Promise<boolean> {
   try {
-    const response = await fetch(`${new URL(connectionString).origin}/services/peering`, { headers: { Accept: 'application/json' } });
+    const response = await fetch(`${new URL(connectionString).origin}/services/peering`, { headers: { Accept: 'application/json' }, redirect: 'error' });
     if (!response.ok) return false;
     const body = await response.json();
     return !!body && typeof body === 'object';
@@ -131,6 +131,7 @@ export default function BitcoinNodesSection (props: Props): React.ReactElement {
       const response = await fetch(bitcoinRpcPostUrl(node.connectionString), {
         method: 'POST',
         headers: bitcoinRpcHeaders(node.connectionString),
+        redirect: 'error',
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 'test',

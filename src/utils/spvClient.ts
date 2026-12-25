@@ -207,10 +207,10 @@ export function normalizeLightClientNodes (value: unknown): LightClientNode[] {
   return value.map(readLightClientNode).filter((n): n is LightClientNode => !!n);
 }
 
-export type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any> }>;
+export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: 'error' }) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any> }>;
 
 async function getText (fetchImpl: FetchLike, url: string): Promise<string> {
-  const response = await fetchImpl(url);
+  const response = await fetchImpl(url, { redirect: 'error' });
   if (!response.ok) throw new Error(`HTTP ${response.status} from ${url}`);
   return (await response.text()).trim();
 }
@@ -269,7 +269,7 @@ export async function checkAgreement (nodes: LightClientNode[], network: LightCl
  */
 export async function verifyTransactionInclusion (node: LightClientNode, txid: string, fetchImpl: FetchLike = fetch as unknown as FetchLike): Promise<{ ok: boolean; height: number | null; blockHash: string | null; error: string | null }> {
   try {
-    const proofResponse = await fetchImpl(`${node.url}/tx/${txid}/merkle-proof`);
+    const proofResponse = await fetchImpl(`${node.url}/tx/${txid}/merkle-proof`, { redirect: 'error' });
     if (!proofResponse.ok) throw new Error(`HTTP ${proofResponse.status}: not confirmed or unknown`);
     const proof = await proofResponse.json();
     const height = Number(proof && proof.block_height);

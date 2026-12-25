@@ -42,3 +42,9 @@ assets/css/themes/fabric/
 assets/assets/
 assets/background/
 assets/*.module.wasm
+
+# local run state and packed releases
+/logs/
+/stores/
+/zip/
+access.log

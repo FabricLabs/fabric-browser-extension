@@ -5,23 +5,16 @@ import {
   FABRIC_MESH_LOCAL_CONTRACT_KEY,
   FABRIC_STATE_STORAGE_KEY
 } from '../constants/fabricExtension';
-import { privateGet } from '../utils/privateStore';
+import { privateGet, privateRemove } from '../utils/privateStore';
 import { handleFabricRuntimeMessage } from './fabricBackgroundRuntimeMessages';
 import { forgetParticipant, registerDelegationBackground } from './delegation';
 import { readFabricActivityMs } from '../utils/fabricActivityStorage';
 import { forgetMaster, PASSPORT_MASTER_SESSION_KEY } from '../utils/passportVault';
 import { deriveMeshKey, meshHandshakeAvailable, type MeshKeyMaterial } from '../fabric/meshKey';
 import { dropSignInsOnLock, dropTabPending } from './fabricSiteLoginRuntime';
-import { initIdentityOutband } from './identityOutband';
 import { swallowNonFatal } from '../utils/nonFatal';
 import { isOffscreenMeshSender } from '../utils/meshPortSender';
 import { startFileStorage, tickFileStorage } from '../features/fileStorage';
-
-declare const __FABRIC_ACTION_DEBUG_URL__: string;
-const FABRIC_ACTION_DEBUG_URL =
-  typeof __FABRIC_ACTION_DEBUG_URL__ === 'string' && __FABRIC_ACTION_DEBUG_URL__.length
-    ? __FABRIC_ACTION_DEBUG_URL__
-    : 'http://localhost:3003/api/endpoint';
 
 type ExtendableEvent = Event & { waitUntil (p: Promise<unknown>): void };
 
@@ -180,7 +173,6 @@ export default function registerFabricBackground (): void {
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return handleFabricRuntimeMessage(message, sender, sendResponse, {
-      fabricActionDebugUrl: FABRIC_ACTION_DEBUG_URL,
       syncMeshFromStorage
     });
   });
@@ -284,5 +276,6 @@ export default function registerFabricBackground (): void {
   });
 
   void syncMeshFromStorage();
-  initIdentityOutband();
+  // The list older builds kept for the removed identity header and traffic counts.
+  void privateRemove('fabric_trusted_http_origins').catch((err: unknown) => swallowNonFatal('trusted-origins-cleanup', err));
 }

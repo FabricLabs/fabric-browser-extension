@@ -9,6 +9,18 @@ Peer documents: [`@fabric/core` AUDIT.md](https://github.com/FabricLabs/fabric/b
 [`@fabric/http` AUDIT.md](https://github.com/FabricLabs/fabric-http/blob/feature/rsi/AUDIT.md),
 [`@fabric/hub` AUDIT.md](https://github.com/FabricLabs/hub.fabric.pub/blob/feature/rsi/AUDIT.md).
 
+## Release cut (2026-12-23)
+
+Dependency upgrades and an internal review of the whole extension. Report:
+[`docs/audits/2026-12-23.md`](docs/audits/2026-12-23.md).
+
+- Every request refuses redirects. A remote peer could answer `POST /sessions/peer` with a redirect to an app on this computer, past the check that keeps remote pages from naming one.
+- `tabs`, `webRequest`, and `declarativeNetRequest` are gone from the manifest, with the traffic counting and leftover header rules that used them.
+- The background no longer answers datastore, settings, debug-fetch, or payment messages.
+- A frame of another site inside a page gets no `PASSPORT_HELLO` answer.
+- Signing and verifying a message no longer falls back to a Bitcoin node's wallet.
+- `npm run typecheck` and `npm audit` run in CI.
+
 ## Release cut (2026-11-27)
 
 Internal review of protocol, extension, and Hub integration. File Storage (page capture, the page index, and the budget agent) is compile-time off unless `PASSPORT_FILE_STORAGE=1`, so those modules are not in the release bundles.
@@ -19,7 +31,7 @@ Closed in this cut:
 - A page's peer connect waits for an explicit allow before any socket or `POST /sessions/peer`. Failures before a verified peer challenge are `peer_unreachable`.
 - The peer prompt says the page can act as the user until lock. The peer's `homes` list is not shown as assurance.
 - A peer (v3) challenge is refused on the site sign-in path (`peer_challenge`). Replacing a pending sign-in abandons the same frame's peer socket and key.
-- `X-Fabric-Identity` is not installed. Chrome's `initiatorDomains` matches subdomains and ignores port, so a rule cannot be limited to the trusted origin. Traffic counts listen only on the trusted origins.
+- `X-Fabric-Identity` is not installed. Chrome's `initiatorDomains` matches subdomains and ignores port, so a rule cannot be limited to the trusted origin. (Traffic counts were removed on 2026-12-23.)
 - `FABRIC_DS_SET_MASTER_KEY` is removed. Datastore re-encryption writes every row in one set and keeps the legacy key if a row cannot be opened.
 - The dead content-script 402 `fetch` patch is not installed. "Pay from Fabric node" is gone. The prompt shows the BOLT11 amount.
 - `@fabric/http` `authorizeRequest` caps live nonces per session, so one session cannot make every other session get 503.
@@ -30,14 +42,14 @@ Left as recorded, not built:
 - LAN `http://192.168…` sign-in, a Firefox manifest, the duplicated `createPeerRequest`, and non-hardened per-site derivation.
 - `assets.pem` stays gitignored. If it is present on disk, its mode should be `0600`.
 
-## Status (2026-11-01)
+## Status (2026-12-23)
 
 | Area | Posture |
 |------|---------|
-| Manifest | **MV3**, `minimum_chrome_version` 109. Permissions: `storage`, `tabs`, `notifications`, `offscreen`, `alarms`, `webRequest`, `webNavigation`, `idle`, `declarativeNetRequest`. Unused `scripting` / `activeTab` dropped |
+| Manifest | **MV3**, `minimum_chrome_version` 109. Permissions: `storage`, `unlimitedStorage`, `notifications`, `offscreen`, `alarms`, `webNavigation`, `idle` (exact list pinned by `tests/releaseHardening.unit.ts`) |
 | Match-pattern validity | **Fixed** — no `host_permissions` / `content_scripts` / `web_accessible_resources` pattern carries an explicit port. Chrome match patterns cannot express a port and the Web Store validator rejects the upload even though Chrome is lenient at load; `http://localhost/*` + `http://127.0.0.1/*` already match every port. Regression guard: `tests/chromeStoreListing.unit.ts` |
 | Host breadth | **Accepted risk, store-review relevant** — `https://*/*` in `host_permissions` **and** `content_scripts.matches` (`document_start`, `all_frames`). See Known gaps #1 |
-| Hub trust boundary | Allowlist is `https://hub.fabric.pub`, `https://relay.goon.vc`, `https://hub.goon.vc`, plus loopback (`src/utils/fabricHubAllowlist.ts`, lockstep with `@fabric/http/functions/fabricHubAllowlist`). Users add more under **Trusted hubs**, stored in extension-origin IndexedDB (`src/utils/privateStore.ts`); a LAN `http://` hub also needs a runtime host grant (`optional_host_permissions` `http://*/*`, requested on the Save click). Cleartext network hubs require `opts.extra`. The Trusted hubs list carries an HMAC keyed from the unlocked master (locked = empty). Non-allowlisted origins are refused for pairing, delegation mail, and mesh registration (`FABRIC_HUB_REGISTER_MESH` also requires the sending tab to *be* that hub) |
+| Hub trust boundary | Allowlist is `https://hub.fabric.pub`, `https://relay.goon.vc`, `https://hub.goon.vc`, `https://goon.vc`, plus loopback (`src/utils/fabricHubAllowlist.ts`, lockstep with `@fabric/http/functions/fabricHubAllowlist`). Users add more under **Trusted hubs**, stored in extension-origin IndexedDB (`src/utils/privateStore.ts`); a LAN `http://` hub also needs a runtime host grant (`optional_host_permissions` `http://*/*`, requested on the Save click). Cleartext network hubs require `opts.extra`. The Trusted hubs list carries an HMAC keyed from the unlocked master (locked = empty). Non-allowlisted origins are refused for pairing, delegation mail, and mesh registration (`FABRIC_HUB_REGISTER_MESH` also requires the sending tab to *be* that hub) |
 | Identity signing | BIP340 Schnorr client-side; sign-in assertions and delegation frames are built by the `@fabric/core` helpers from what the browser reports, never from page fields |
 | Site sign-in (Passport v2) | Any HTTPS or loopback page may ask Passport to sign in to **itself**: it posts a `PASSPORT_CHALLENGE` with a `MessagePort` after a `PASSPORT_HELLO` handshake (nothing is marked on the page, and the content script does not log). The content script forwards it only while `navigator.userActivation.isActive`. The background binds it to the origin Chrome reports, walks frame ancestors, allows one per origin at a time, rate-limits the notification, and answers only on that port. A new site gets a pairwise identity by default; the prompt names that choice. The shared account key is the opt-in |
 | Linked signers | Delegation protocol on Fabric messages (`DELEGATION_*`, core `docs/DELEGATION.md`): commit-then-reveal pairing with a six-digit code, scoped and revocable grants, and every `DELEGATION_REQUEST` shown as a notification for the user to sign or decline. Records carry an HMAC keyed from the master |
@@ -45,10 +57,10 @@ Left as recorded, not built:
 | Background datastore at rest | **Bound to unlock** — `bindDatastoreToMaster` derives the AES key from the master and re-encrypts older rows. Gap #2 below is closed |
 | Content-script trust | Content scripts are untrusted relative to the background; seed material never leaves the background / popup |
 | CSP | `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` — no remote code |
-| Unit tests | **178 passing** (`npm run test:unit`) — Passport v2 sign-in, peer sessions, delegation, payment requests, sealed trusted lists, vault re-seal, allowlist, ARC publish/evaluate, encrypted datastore, activity auto-lock, store listing, page index and budget agent (source only; not in the release bundle) |
+| Unit tests | `npm run test:unit` — Passport v2 sign-in, peer sessions, delegation, payment requests, sealed trusted lists, vault re-seal, allowlist, ARC publish/evaluate, encrypted datastore, activity auto-lock, store listing, page index and budget agent (source only; not in the release bundle) |
 | Extension E2E | Playwright MV3 (`npm run test:extension`, `npm run test:ui`). Headless-shell cannot discover the MV3 service worker; this tree stages headed Chromium + `xvfb-run` |
 | JSON-RPC auth gate | `npm run test:ui:release-gate` — bearer + `POST /services/rpc` per [`@fabric/http` docs/RELEASE_GATE.md](https://github.com/FabricLabs/fabric-http/blob/feature/rsi/docs/RELEASE_GATE.md) |
-| npm audit | **0 findings**, full and `--omit=dev` (56 before the 2026-11-01 toolchain bumps and overrides). See Known gaps #3 |
+| npm audit | **0 findings** on 2026-12-23 (7 before, all in development tools). CI runs it. See Known gaps #3 |
 | External security review | **Outstanding** before dropping “experimental” language |
 | Store listing pack | Complete — [`docs/CHROME_WEB_STORE.md`](docs/CHROME_WEB_STORE.md), [`docs/privacy-policy.md`](docs/privacy-policy.md), `store/` icons + promo + 1280×800 screenshots. **Blocked on ops:** the listing privacy URL `https://hub.fabric.pub/passport-privacy.html` is not deployed |
 
@@ -76,28 +88,28 @@ Left as recorded, not built:
    `bindDatastoreToMaster` derives the AES key from the unlocked master and
    re-encrypts older rows in one write. The store stays locked until then.
    The wallet seed is not in this store.
-3. **`npm audit` is clean, partly through overrides.** The 2026-11-01 pass
-   bumped the toolchain (webpack 5.112, webpack-dev-server 6, copy-webpack-plugin
-   14, Playwright 1.64, sinon 22, sharp 0.35). There is no Semantic UI build
-   here any more: the popup bundles `@fabric/http`'s prebuilt Fomantic CSS and
-   copies its `themes/`, so the vendored `libraries/semantic`, its Gulp
-   plugins, and `semantic-ui-css` are gone. Overrides in
-   `package.json` (root-only in npm, so they repeat core's and http's):
+3. **`npm audit` is clean, partly through overrides.** The 2026-12-23 pass
+   bumped webpack, its CLI and dev server, Babel, Playwright, sharp,
+   css-loader, and `@types/chrome`, and removed nine unused development
+   packages (sass, sinon, ts-loader, and others). Held back on purpose:
+   React 19 (`semantic-ui-react` needs 18), TypeScript 7 (`ts-node`), and
+   `@bitcoinerlab/secp256k1` 2 (key derivation; no advisory asks for it).
+   Overrides in `package.json` (root-only in npm, so they repeat core's and http's):
    | Override | Reason | Drop when |
    |----------|--------|-----------|
-   | `minimatch@>=9.0.0 <11.0.1` → `11.0.3` | GHSA-g3hv-75wg-m249 in glob / filelist trees | Those trees resolve minimatch ≥ 11.0.1 |
-   | `glob@>=9.0.0 <14.0.2` → `14.0.3` | GHSA-3g3m-2fjr-6pw4 | Dependents move to glob ≥ 14.0.2 |
+   | `minimatch@>=9.0.0 <11.0.1` → `11.0.11` | GHSA-g3hv-75wg-m249 in glob / filelist trees | Those trees resolve minimatch ≥ 11.0.1 |
+   | `glob@>=9.0.0 <14.0.2` → `14.0.6` | GHSA-3g3m-2fjr-6pw4 | Dependents move to glob ≥ 14.0.2 |
    | `page` → `path-to-regexp@1.9.0` | GHSA-9wv6-86v2-598j (via `@fabric/http`) | `page` ships a fixed range |
+   | `renderkid` → `css-select@7.0.0`, `htmlparser2@12.0.0` | Advisories under `html-webpack-plugin` → `pretty-error` | `pretty-error` / `renderkid` update |
    Prefer upstream bumps and explicit overrides over `npm audit fix --force`.
    Re-check after each Fabric pin bump.
-4. **Page-world 402 fetch patch is not installed.**
-   `installFabric402FetchInterceptor` runs in the isolated content-script world
-   because sign-in messaging needs that world; page `fetch` is therefore
-   unpatched. A 402 it does see is only reported to the background, which
-   queues it and shows it in the popup (no in-page overlay).
-5. **xpub travels in query strings.** Wallet balance / history call Hub
-   `GET /services/bitcoin/xpub…`. Moving the xpub into POST bodies needs
-   coordinated Hub endpoints, so this is cross-repo work.
+4. **HTTP 402 invoices are not seen.** Page `fetch` is out of reach of the
+   isolated content script, so there is no reporter, and the background takes no
+   payment message from content scripts. The popup prompt and its queue
+   (`src/background/paymentRequests.ts`) wait for a page-world reporter.
+   Passport never pays an invoice.
+5. ~~**xpub travels in query strings.**~~ **Closed.** Balance, history, and
+   coins send the xpubs in `POST` bodies (`src/fabric/bitcoinService.ts`).
 6. ~~**Device-link `sessionId` is not bound into attest messages.**~~ **Closed**
    and superseded: device links, desktop signers, and `IdentityCrossSign` are
    gone. Linking is the delegation protocol's offer / answer / reveal, where
@@ -111,10 +123,8 @@ Left as recorded, not built:
 8. **MV3 service worker lifecycle.** Long-lived mesh state must survive worker
    suspension; `alarms` + the offscreen document cover the current paths, but
    there is no systematic test that state survives a forced worker teardown.
-9. **`webRequest` / `declarativeNetRequest` are declared for identity outband
-   header rules.** Rule IDs and handlers must stay in sync when outband
-   behaviour changes; both permissions widen the review surface.
-
+9. ~~**`webRequest` / `declarativeNetRequest`.**~~ **Closed 2026-12-23**: both
+   permissions and the code that used them are removed.
 10. **Other extensions can reach a loopback delegate.** Hub and GoonCitizen
    answer `/services/delegation/*` on loopback to Passport. Chrome extension
    ids stay on the configured allowlist. A `moz-extension://` origin may start
@@ -124,8 +134,7 @@ Left as recorded, not built:
    confirm the code on both sides.
 11. ~~**The active Fabric node setting is not sealed.**~~ The vault and the
    active-node record moved to extension-origin IndexedDB with the trust
-   lists. Payment still needs a click in the popup. The background datastore
-   key in gap 2 is the record that is still stored beside its ciphertext.
+   lists.
 
 ## Intentional duplicates (not consolidation targets)
 
@@ -144,12 +153,12 @@ bundle size and pull Node built-ins — treat drift, not duplication, as the bug
 - [ ] Deploy `https://hub.fabric.pub/passport-privacy.html` (source:
       `store/privacy.html`) — the listing cannot be submitted without a live
       privacy URL
-- [ ] Bind the background datastore key to user unlock (Known gaps #2)
+- [x] Bind the background datastore key to user unlock (Known gaps #2)
 - [x] Confirm whether the shipped bundle reaches `elliptic` — it no longer
       can: `crypto-browserify` is gone and no `elliptic` module is bundled
 - [ ] `npm run test:all` plus `npm run test:ui:release-gate` on a clean tree
 - [ ] Re-pin `@fabric/core` / `@fabric/http` to the tagged suite SHAs and
-      re-run `npm audit` (0 on 2026-11-01)
+      re-run `npm audit` (0 on 2026-12-23)
 - [ ] Keep the release claim scoped: browser identity + site login +
       linked signers — **not** an audited hardware-grade wallet
 

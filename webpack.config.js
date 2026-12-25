@@ -254,11 +254,10 @@ module.exports = (env, argv) => {
           ]
         },
         {
-          test: /\.(s[ac]|c)ss$/i,
+          test: /\.css$/i,
           use: [
             MiniCssExtractPlugin.loader,
-            'css-loader',
-            'sass-loader'
+            'css-loader'
           ],
           include: [
             path.join(__dirname, 'src')
@@ -282,11 +281,7 @@ module.exports = (env, argv) => {
     },
     plugins: [
       new webpack.DefinePlugin({
-        __PASSPORT_EXTENSION_VERSION__: JSON.stringify(packageJson.version),
-        /** Dev/test hook: `FABRIC_ACTION` background fetch target (see tests). */
-        __FABRIC_ACTION_DEBUG_URL__: JSON.stringify(
-          process.env.FABRIC_ACTION_DEBUG_URL || 'http://localhost:3003/api/endpoint'
-        )
+        __PASSPORT_EXTENSION_VERSION__: JSON.stringify(packageJson.version)
       }),
       new webpack.ProvidePlugin({
         process: require.resolve('process/browser'),

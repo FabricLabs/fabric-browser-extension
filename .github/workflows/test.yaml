@@ -12,7 +12,6 @@ permissions:
   contents: read
 
 env:
-  FABRIC_ACTION_DEBUG_URL: http://127.0.0.1:3044/api/endpoint
   NODE_OPTIONS: --max-old-space-size=6144
 
 jobs:
@@ -45,6 +44,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Audit dependencies
+        run: npm audit
 
       - name: Install xvfb and Playwright OS deps
         run: |

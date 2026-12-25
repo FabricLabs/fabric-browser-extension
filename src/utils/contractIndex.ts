@@ -252,7 +252,7 @@ export async function fetchContractName (hubBase: string, contractId: string, fe
   const base = String(hubBase || '').replace(/\/+$/, '');
   if (!id || !/^https?:\/\//.test(base)) return null;
   try {
-    const response = await fetchImpl(`${base}/contracts/${id}`, { headers: { Accept: 'application/json' } });
+    const response = await fetchImpl(`${base}/contracts/${id}`, { headers: { Accept: 'application/json' }, redirect: 'error' });
     if (!response.ok) return null;
     const body = await response.json();
     const app = body && body.application;

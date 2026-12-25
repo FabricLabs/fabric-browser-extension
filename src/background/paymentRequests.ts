@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * HTTP 402 payment hints from pages. The content script only reports what the
- * page answered; the request waits here (one per site, in session storage)
- * behind a notification and the badge, and the popup shows and pays it. A
- * page can never ask Passport to pay by itself.
+ * HTTP 402 payment hints from pages: one request per site, in session storage,
+ * behind a notification and the badge, for the popup to show. Passport does
+ * not pay it. Nothing feeds this queue in the release: the background takes no
+ * payment message from content scripts until a page-world reporter lands.
  */
 
 import {
@@ -14,7 +14,6 @@ import {
 import { originOfSender, originOfUrl } from '../utils/fabricSiteMessage';
 import { frameAncestorsOk } from './fabricSiteLoginRuntime';
 import { swallowNonFatal } from '../utils/nonFatal';
-import { type PassportBolt11PayResult } from './passportBolt11Pay';
 
 export type PaymentRequest = {
   id: string;
@@ -140,12 +139,4 @@ export async function dismissPayment (id: string, refreshBadge: () => Promise<vo
   await savePayments(list.filter((r) => r.id !== id));
   try { chrome.notifications.clear(`${PAYMENT_NOTIFICATION_PREFIX}${id}`); } catch (err: unknown) { swallowNonFatal('payment-notify-clear', err); }
   await refreshBadge();
-}
-
-/**
- * Paying from the Fabric node called `PayBolt11Invoice` with no authentication,
- * and the Hub does not implement that method. Copy the invoice or open a wallet.
- */
-export async function payPayment (_id: string, _refreshBadge: () => Promise<void>): Promise<PassportBolt11PayResult> {
-  return { ok: false, message: 'Open the invoice in a Lightning wallet. Passport does not pay it.' };
 }

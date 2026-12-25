@@ -36,7 +36,7 @@
     <p class="meta">
       Product: Fabric Passport (<code>@fabric/passport</code>), a Chromium extension<br />
       Operator: Fabric Labs<br />
-      Effective: 15 August 2026<br />
+      Effective: 23 December 2026<br />
       Contact: <a href="mailto:security@fabric.pub">security@fabric.pub</a>
     </p>
     <p>
@@ -79,17 +79,17 @@
         </tr>
         <tr>
           <td>Financial and payment information</td>
-          <td>Bitcoin addresses and xpub derived from your seed; optional Lightning invoice you choose to pay</td>
+          <td>Bitcoin addresses and xpub derived from your seed</td>
           <td>Sent only to the active Fabric Hub you configured, when you use Wallet features</td>
         </tr>
         <tr>
           <td>User activity</td>
-          <td>Last-activity timestamp; coarse request counts and Content-Length sums for trusted Hub origins only</td>
-          <td>No — kept in memory / local storage for the extension UI</td>
+          <td>Last-activity timestamp, used to lock Passport after a while</td>
+          <td>No — kept in local storage</td>
         </tr>
         <tr>
           <td>Web history (narrow)</td>
-          <td>Origins of Fabric Hubs you Connect &amp; register; the origin of a sign-in you are asked to approve; the signers you linked and what each may ask for; payment requests sites made</td>
+          <td>Origins of Fabric Hubs you Connect &amp; register; the origin of a sign-in you are asked to approve; the signers you linked and what each may ask for</td>
           <td>Shown to you in the approval UI; Hub origin list stays local unless you use that Hub</td>
         </tr>
       </tbody>
@@ -98,13 +98,13 @@
       Passport does not collect health information, location, general browsing history, page HTML, cookies from unrelated sites, or advertising identifiers.
     </p>
     <p>
-      The content script runs on HTTPS pages and on loopback addresses (localhost, 127.0.0.1, [::1], any port) so a Fabric site can hand it a sign-in challenge, and so it can report a Lightning invoice a page's request answered with HTTP 402. It does not scrape the page. It ignores messages that are not Passport sign-in, payment, or Hub mesh-bridge messages.
+      The content script runs on HTTPS pages and on loopback addresses (localhost, 127.0.0.1, [::1], any port) so a Fabric site can hand it a sign-in challenge. It does not scrape the page. It ignores messages that are not Passport sign-in or Hub mesh-bridge messages.
     </p>
 
     <h2>3. Information sent to other computers</h2>
     <p>Passport talks to the network only when you use a feature that needs it:</p>
     <ol>
-      <li>A Fabric Hub you choose (default public hub <a href="https://hub.fabric.pub">https://hub.fabric.pub</a>, or a local/self-hosted Hub, or another allowlisted HTTPS hub). Examples: network status, WebRTC peer registration, signed messages to and from your linked signers (the Hub only carries them), optional Bitcoin or Lightning calls through that Hub’s HTTP API.</li>
+      <li>A Fabric Hub you choose (default public hub <a href="https://hub.fabric.pub">https://hub.fabric.pub</a>, or a local/self-hosted Hub, or another allowlisted HTTPS hub). Examples: network status, WebRTC peer registration, signed messages to and from your linked signers (the Hub only carries them), optional Bitcoin calls through that Hub’s HTTP API.</li>
       <li>The website that asked you to sign in, only after you click Sign in. The payload is a BIP340 signature plus public identity material — not your seed.</li>
       <li>A signer you linked (another Passport, or Fabric Hub or GoonCitizen on this computer or through a trusted Hub): the signed messages that link you, what you allow it to ask for, and your answers to its requests. Linking shows the same six-digit code in both places, and nothing is signed for it until you approve each request.</li>
       <li>Chrome / Google as part of installing or updating the extension from the Chrome Web Store. Fabric Labs does not receive that telemetry.</li>
@@ -121,7 +121,7 @@
 
     <h2>4. Why we request permissions</h2>
     <p>
-      Permissions exist so Passport can keep keys on-device, show an approval prompt, inject a small content script for Fabric postMessage, keep a WebRTC offscreen document alive for Hub mesh, and (only after Connect &amp; register) attach a public X-Fabric-Identity header on requests to that Hub.
+      Permissions exist so Passport can keep keys on-device, show an approval prompt, inject a small content script for Fabric postMessage, and keep a WebRTC offscreen document alive for Hub mesh.
     </p>
 
     <h2>5. Retention and deletion</h2>

@@ -403,7 +403,20 @@ export async function queuePeerConnect (
  * The user allowed contact. Open the socket only now, and keep one error
  * until the peer's signed challenge verifies.
  */
-export async function beginPeerContact (m: Record<string, unknown>): Promise<{ ok: true } | Fail> {
+export function beginPeerContact (m: Record<string, unknown>): Promise<{ ok: true } | Fail> {
+  // A second click (or a second popup) joins the first: two connections would
+  // share one session key, and the losing one would delete it.
+  const id = `${String(m.key || '')}|${String(m.requestId || '')}`;
+  const open = contacting.get(id);
+  if (open) return open;
+  const work = contactPeer(m).finally(() => contacting.delete(id));
+  contacting.set(id, work);
+  return work;
+}
+
+const contacting = new Map<string, Promise<{ ok: true } | Fail>>();
+
+async function contactPeer (m: Record<string, unknown>): Promise<{ ok: true } | Fail> {
   const key = typeof m.key === 'string' ? m.key : '';
   const requestId = typeof m.requestId === 'string' ? m.requestId : undefined;
   const row = await peekPending(key, requestId);

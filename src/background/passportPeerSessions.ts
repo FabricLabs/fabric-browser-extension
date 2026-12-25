@@ -302,7 +302,9 @@ function openHttpConnection (endpoint: string): Conn {
         headers,
         body: JSON.stringify({ frame: core.fabricUri.encodeFabricUri(frame) }),
         cache: 'no-store',
-        credentials: 'omit'
+        credentials: 'omit',
+        // A redirect could send this handshake to an app on this computer the page may not name.
+        redirect: 'error'
       }).then(async (res) => {
         const json = await res.json().catch(() => ({}));
         if (json && typeof json.binding === 'string') conn.binding = json.binding;

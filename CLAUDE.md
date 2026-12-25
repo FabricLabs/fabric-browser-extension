@@ -72,9 +72,7 @@ graph TD
   - @babel/preset-react 7.23.3
   - @babel/preset-typescript 7.23.3
 - Style Processing
-  - sass 1.71.1
-  - sass-loader 14.1.0
-  - css-loader 6.10.0
+  - css-loader 7.1.5
   - Semantic UI (Fomantic) CSS + fabric theme from `@fabric/http`
 
 ### Development Tools

@@ -212,6 +212,44 @@ describe('Browser extension (Playwright + Mocha)', function () {
     }
   });
 
+  it('answers a same-origin frame, and stays quiet in a frame of another site', async function () {
+    // The harness server refuses framing, so serve two plain pages: another port is another origin.
+    const pages = [0, 1].map(() => http.createServer((_req, res) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<!doctype html><title>frame</title><p>frame</p>');
+    }));
+    const [own, other] = await Promise.all(pages.map((srv) => new Promise<string>((resolve) => {
+      srv.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(srv.address() as { port: number }).port}/`));
+    })));
+    const page = await context.newPage();
+    try {
+      await page.goto(own, { waitUntil: 'load', timeout: 30000 });
+      const helloIn = async (src: string): Promise<unknown> => {
+        const handle = await page.evaluateHandle((url) => new Promise<HTMLIFrameElement>((resolve) => {
+          const el = document.createElement('iframe');
+          el.onload = () => resolve(el);
+          el.src = url;
+          document.body.appendChild(el);
+        }), src);
+        const frame = await handle.asElement()!.contentFrame();
+        assert.ok(frame);
+        assert.strictEqual(new URL(frame!.url()).origin, new URL(src).origin);
+        return frame!.evaluate(() => new Promise((resolve) => {
+          const channel = new MessageChannel();
+          const timer = setTimeout(() => resolve(null), 5000);
+          channel.port1.onmessage = (event) => { clearTimeout(timer); resolve(event.data); };
+          window.postMessage({ source: 'fabric-site', type: 'PASSPORT_HELLO', v: 2 }, window.location.origin, [channel.port2]);
+        }));
+      };
+      // The answer in the same-origin frame shows the wait is long enough.
+      assert.deepStrictEqual(await helloIn(own), { type: 'PASSPORT_HELLO', v: 2, peer: 3 });
+      assert.strictEqual(await helloIn(other), null);
+    } finally {
+      await page.close();
+      for (const srv of pages) srv.close();
+    }
+  });
+
   it('loads the extension popup with expected document title', async function () {
     const popupPage = await context.newPage();
     try {
@@ -249,7 +287,7 @@ describe('Browser extension (Playwright + Mocha)', function () {
     }
   });
 
-  it('serves the dev harness API used by FABRIC_ACTION (Node check; SW async reply is not asserted here)', async function () {
+  it('serves the dev harness readiness endpoint', async function () {
     const u = new URL('/api/endpoint', server.nodeBaseUrl).href;
     const body: unknown = await new Promise((resolve, reject) => {
       http.get(u, (res) => {

@@ -27,32 +27,20 @@ import {
   PASSPORT_PEER_SESSION,
   PASSPORT_PROTOCOL
 } from './constants/siteLogin';
+import { frameSharesTopOrigin } from './utils/frameScope';
 import { swallowNonFatal } from './utils/nonFatal';
-
-declare global {
-  interface Window {
-    fabricExtension: {
-      id: string;
-      chrome: typeof chrome;
-    };
-  }
-}
-
-// Initialize the extension
-window.fabricExtension = {
-  id: chrome.runtime.id,
-  chrome: chrome
-};
 
 /**
  * A page asks whether Passport runs here: `{ source: 'fabric-site', type:
  * 'PASSPORT_HELLO', v }` with a transferred port. The answer goes only to
- * that port, and nothing is written to the DOM.
+ * that port, and nothing is written to the DOM. A frame of another site inside
+ * the page gets no answer: Passport would not sign it in either.
  */
 window.addEventListener('message', (event: MessageEvent) => {
   const data = event.data;
   if (!data || data.source !== FABRIC_SITE_POSTMESSAGE_SOURCE || data.type !== PASSPORT_HELLO) return;
   if (event.source !== window || event.origin !== window.location.origin) return;
+  if (!frameSharesTopOrigin(window)) return;
   const port = event.ports && event.ports[0];
   if (!port) return;
   try {
@@ -240,16 +228,9 @@ window.addEventListener('message', (event: MessageEvent) => {
 });
 
 // Listen for messages from the extension
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender) => {
   const selfId = chrome.runtime.id;
   if (sender.id != null && sender.id !== selfId) return undefined;
-  if (message.type === 'FABRIC_ACTION') {
-    sendResponse({ success: true });
-    return true;
-  }
-  if (message.type === 'EXTENSION_ID' && typeof message.id === 'string') {
-    window.fabricExtension.id = message.id;
-  }
   if (message.type === FABRIC_PASSPORT_PAGE_RESULT) {
     if (sender.tab || message.origin !== window.location.origin || typeof message.requestId !== 'string') return undefined;
     const portType = typeof message.portType === 'string' ? message.portType : PASSPORT_ASSERTION;
@@ -267,9 +248,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   return undefined;
 });
-
-// Notify the extension that content script is loaded
-chrome.runtime.sendMessage({ type: 'CONTENT_SCRIPT_LOADED' });
 
 // Export for TypeScript
 export {};
