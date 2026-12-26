@@ -7,6 +7,7 @@
  */
 
 import { test, expect } from './extension.fixtures';
+import { waitForPassport } from './helpers/passportHello';
 import { clearMeshHubRegistration, readMeshHubRegistration } from './helpers/extensionStorage';
 import { ensureHarnessFabricNodeActive } from './helpers/fabricNodeSettings';
 import { loginWithTestMnemonic } from './helpers/popupAuth';
@@ -46,10 +47,7 @@ test.describe('Extension ↔ Hub mesh registration (harness origin)', () => {
     const page = await context.newPage();
     try {
       await page.goto(`${baseURL}/hub-mesh-bridge.html`, { waitUntil: 'domcontentloaded' });
-      await page.waitForFunction(
-        () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-        { timeout: 20000 }
-      );
+      await waitForPassport(page);
       await page.getByRole('button', { name: /Register background mesh/i }).click();
       const origin = new URL(baseURL as string).origin;
       const expectedHub = `${origin}/`;
@@ -72,10 +70,7 @@ test.describe('Extension ↔ Hub mesh registration (harness origin)', () => {
     const page = await context.newPage();
     try {
       await page.goto(`${baseURL}/hub-mesh-bridge.html`, { waitUntil: 'domcontentloaded' });
-      await page.waitForFunction(
-        () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-        { timeout: 20000 }
-      );
+      await waitForPassport(page);
       await page.getByRole('button', { name: /Register background mesh/i }).click();
       await expect
         .poll(

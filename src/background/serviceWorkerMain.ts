@@ -1,6 +1,6 @@
 'use strict';
 
-import { registerFabricBackground } from './fabricBackground';
+import registerFabricBackground from './fabricBackground';
 
 registerFabricBackground();
 

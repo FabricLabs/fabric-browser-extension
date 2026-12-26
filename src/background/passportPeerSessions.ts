@@ -271,7 +271,8 @@ function closeConn (conn: Conn): void {
 export function peerBase (endpoint: string): string | null {
   try {
     const url = new URL(endpoint);
-    const protocol = url.protocol === 'wss:' ? 'https:' : url.protocol === 'ws:' ? 'http:' : url.protocol;
+    const HTTP_FOR: Record<string, string> = { 'wss:': 'https:', 'ws:': 'http:' };
+    const protocol = HTTP_FOR[url.protocol] || url.protocol;
     if (protocol !== 'http:' && protocol !== 'https:') return null;
     return `${protocol}//${url.host}`;
   } catch {
@@ -301,7 +302,9 @@ function openHttpConnection (endpoint: string): Conn {
         headers,
         body: JSON.stringify({ frame: core.fabricUri.encodeFabricUri(frame) }),
         cache: 'no-store',
-        credentials: 'omit'
+        credentials: 'omit',
+        // A redirect could send this handshake to an app on this computer the page may not name.
+        redirect: 'error'
       }).then(async (res) => {
         const json = await res.json().catch(() => ({}));
         if (json && typeof json.binding === 'string') conn.binding = json.binding;
@@ -325,6 +328,8 @@ export async function openPeerConnection (endpoints: string[], timeoutMs: number
   for (const endpoint of endpoints) {
     if (/^https?:/i.test(endpoint)) return openHttpConnection(endpoint);
     try {
+      // Endpoints are tried one at a time, in order: the first that opens wins.
+      // eslint-disable-next-line no-await-in-loop
       const ws = await new Promise<WebSocket>((resolve, reject) => {
         const socket = new WebSocket(endpoint);
         socket.binaryType = 'arraybuffer';
@@ -332,7 +337,9 @@ export async function openPeerConnection (endpoints: string[], timeoutMs: number
         socket.addEventListener('open', () => { clearTimeout(timer); resolve(socket); }, { once: true });
         socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('unreachable')); }, { once: true });
       });
-      const conn: Conn = { id: randomHex(16), endpoint, kind: 'ws', ws, binding: null, listeners: new Set(), open: true, send: (frame: Buffer) => ws.send(frame) };
+      const conn: Conn = {
+        id: randomHex(16), endpoint, kind: 'ws', ws, binding: null, listeners: new Set(), open: true, send: (frame: Buffer) => ws.send(frame)
+      };
       ws.addEventListener('message', (event: MessageEvent) => {
         const bytes = toBytes(event.data);
         if (!bytes) return;
@@ -637,4 +644,52 @@ export async function closePeerSession (m: Record<string, unknown>, origin: stri
   if (conn && ![...sessionConn.values()].includes(conn.id)) closeConn(conn);
   await dropSession(sessionId);
   return { ok: true };
+}
+
+/** What the popup's Peers page shows of each open session (no session keys). */
+export type PeerSessionListing = {
+  sessionId: string;
+  origin: string;
+  peer: string;
+  transport: 'ws' | 'http';
+  base: string;
+  identity: string;
+  network: string | null;
+  disclosed: string[];
+  issuedAt: number;
+  expiresAt: number;
+};
+
+export async function listPeerSessions (now: number = Date.now()): Promise<PeerSessionListing[]> {
+  return Object.values(await readPeerSessions(now)).map((r) => ({
+    sessionId: r.sessionId,
+    origin: r.origin,
+    peer: r.peer,
+    transport: r.transport,
+    base: r.base,
+    identity: r.identity.pubkey,
+    network: r.network,
+    disclosed: r.disclosed.slice(),
+    issuedAt: r.issuedAt,
+    expiresAt: r.expiresAt
+  }));
+}
+
+/** The user ends sessions from the Peers page: the page's next call is refused. */
+export async function endPeerSessions (sessionIds: string[]): Promise<{ ok: true; ended: number }> {
+  const live = await readPeerSessions();
+  let ended = 0;
+  for (const raw of sessionIds) {
+    const sessionId = String(raw || '').toLowerCase();
+    if (!live[sessionId]) continue;
+    const id = sessionConn.get(sessionId);
+    sessionConn.delete(sessionId);
+    const conn = id ? conns.get(id) : null;
+    if (conn && ![...sessionConn.values()].includes(conn.id)) closeConn(conn);
+    // One at a time: each drop rewrites the same session record.
+    // eslint-disable-next-line no-await-in-loop
+    await dropSession(sessionId);
+    ended++;
+  }
+  return { ok: true, ended };
 }

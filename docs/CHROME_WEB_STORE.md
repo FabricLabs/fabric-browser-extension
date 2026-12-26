@@ -22,7 +22,7 @@ Until that Hub path is live, host `store/privacy.html` on any HTTPS origin you c
 5. `npm run package` and upload the zip from `zip/`.
 6. Prefer **Trusted testers** for the first review, then public.
 
-Outstanding product caveats (do not claim otherwise in the listing): page-world 402 fetch is still isolated-world; Hub login redeem is still `sessionId` capability — see [`docs/OUTSTANDING.md`](OUTSTANDING.md).
+Outstanding product caveats (do not claim otherwise in the listing): Passport does not see HTTP 402 invoices yet (no page-world reporter) and never pays one — see [`docs/OUTSTANDING.md`](OUTSTANDING.md).
 
 ---
 
@@ -127,10 +127,10 @@ No remote scripts. The CSP token wasm-unsafe-eval is required to instantiate the
 Check **Yes** / collected for:
 
 - **Personally identifiable information** — Fabric public key / identity id; labels the user types. Use: **core extension functionality**.
-- **Financial and payment information** — Bitcoin addresses / xpub; optional Lightning pay through the user’s Hub. Use: **core extension functionality**.
+- **Financial and payment information** — Bitcoin addresses / xpub, sent to the Hub the user chose for Wallet features. Use: **core extension functionality**.
 - **Authentication information** — sealed master key, the signers you linked and what each may ask for, pending sign-in and signing requests. Use: **core extension functionality**.
-- **Web history** — only Hub origins the user Connects to, the origin of a Fabric sign-in prompt they see, and the origin of a page that answered with a Lightning invoice (HTTP 402). Not a log of all browsing. Use: **core extension functionality**.
-- **User activity** — last-activity timestamp; coarse byte/request counts on those trusted Hub origins (in-memory / local). Use: **core extension functionality**.
+- **Web history** — only Hub origins the user Connects to and the origin of a Fabric sign-in prompt they see. Not a log of all browsing. Use: **core extension functionality**.
+- **User activity** — last-activity timestamp (local, for auto-lock). Use: **core extension functionality**.
 
 Leave **unchecked** (not collected): Health, Personal communications, Location, Website content.
 
@@ -157,17 +157,12 @@ Paste into each dashboard field. Remove a permission from the manifest instead o
 
 ### `storage`
 ```
-Stores the sealed identity, settings, trusted Hub origins, pending sign-in challenges, signing and payment requests, and the signers the user linked on this profile. The master key is sealed at rest (Argon2id, or PBKDF2 where the linked core lacks it, + AES-GCM); lists that widen what Passport trusts carry a MAC keyed from it. Nothing is synced to Fabric Labs.
-```
-
-### `tabs`
-```
-After the user approves or ignores a sign-in prompt, Passport messages the originating tab (chrome.tabs.sendMessage) so the page can continue. We do not read browsing history or inject into arbitrary tabs from the toolbar.
+Stores the sealed identity, settings, trusted Hub origins, pending sign-in challenges, signing requests, and the signers the user linked on this profile. The master key is sealed at rest (Argon2id, or PBKDF2 where the linked core lacks it, + AES-GCM); lists that widen what Passport trusts carry a MAC keyed from it. Nothing is synced to Fabric Labs.
 ```
 
 ### `notifications`
 ```
-Tells the user when something waits for them: a site asks to sign in, a linked signer asks for a signature, or a page asks for a Lightning payment. Clicking it opens the Passport popup, where the user approves or declines. Also shows mesh registration and payment results. The user can disable Chrome notifications at the OS / browser level.
+Tells the user when something waits for them: a site asks to sign in, or a linked signer asks for a signature. Clicking it opens the Passport popup, where the user approves or declines. Also shows mesh registration results. The user can disable Chrome notifications at the OS / browser level.
 ```
 
 ### `offscreen`
@@ -180,19 +175,24 @@ Keeps a Hub WebRTC signaling helper alive in an offscreen document (chrome.offsc
 A 5-minute keepalive alarm re-syncs Hub mesh registration from storage if the service worker was asleep, and a one-minute alarm locks Passport after the idle time the user set. Not used for tracking.
 ```
 
-### `webRequest`
+### `webNavigation`
 ```
-Observes request counts and Content-Length totals only for origins the user added via Connect & register. Other sites are ignored. This is not a general traffic interceptor and does not block or rewrite unrelated requests.
+When a page inside a frame asks to sign in, Passport reads that tab's frame list once (chrome.webNavigation.getAllFrames) to refuse a request from a frame embedded in another site. It does not listen to navigation events or record pages visited.
 ```
 
-### `declarativeNetRequest`
+### `idle`
 ```
-After Connect & register, adds the public X-Fabric-Identity header (id1… bech32, no private key) on requests that trusted Hub's own pages make to it, so the Hub can recognize this wallet. Rules are removed when the origin is no longer trusted.
+Locks Passport when the computer's screen locks (chrome.idle state "locked"). No idle times are recorded.
+```
+
+### `unlimitedStorage`
+```
+Keeps the sealed identity and the user's signed message history from being evicted or cut off by the default local storage quota. Nothing is synced.
 ```
 
 ### Host permission `https://*/*`
 ```
-Fabric sites and Hubs are not a single domain. The content script only handles Fabric postMessage (sign-in, Hub mesh-bridge) and reports HTTP 402 Lightning invoices to the popup. Host access is also required so declarativeNetRequest can attach X-Fabric-Identity on whatever Hub origin the user trusted. We do not scrape pages or collect a general browsing history.
+Fabric sites and Hubs are not a single domain. The content script only handles Fabric postMessage (sign-in, Hub mesh-bridge). Host access is also required so Passport can reach whatever Hub the user chose, and check which site really asked for a sign-in. We do not scrape pages or collect a general browsing history.
 ```
 
 ### Loopback host permissions `http://localhost/*`, `http://127.0.0.1/*`, `http://[::1]/*`
@@ -223,7 +223,7 @@ Optional, never granted at install. When the user adds a Fabric Hub by exact htt
 ```
 Fabric Passport is a local identity wallet for Fabric (hub.fabric.pub). Single purpose: hold a user-controlled key and sign Fabric sign-in challenges and requests from signers the user linked, each after an in-extension approval.
 
-Broad https://*/* is so any Fabric site can postMessage a sign-in challenge; the content script ignores everything else. webRequest + declarativeNetRequest apply only after the user Connects to a Hub.
+Broad https://*/* is so any Fabric site can postMessage a sign-in challenge; the content script ignores everything else.
 
 No remote code. Bundled WASM is secp256k1. Privacy policy: https://hub.fabric.pub/passport-privacy.html
 

@@ -12,7 +12,7 @@ Fabric networks are intended for deployment where **peers, relays, hubs, and ope
 - Public observability of unsigned or plaintext application traffic unless an explicit seal is used
 - No reliance on an “honest majority” of random internet peers for key custody
 
-Passport sends pairing frames, delegation requests, and results only to trusted Hubs (allowlist plus the user's sealed Trusted hubs list) and to loopback apps. Passport keeps only the master xprv, sealed under the lock password (at least 12 characters; new seals use Argon2id when the linked core reports `ARGON2_MASTER`, else PBKDF2 with 600,000 iterations; an older seal is re-sealed with the active KDF on unlock); while unlocked it sits in `chrome.storage.session` (trusted contexts only) and is cleared on lock, by the popup's timer or by a background `chrome.alarms` alarm when the popup is closed. On unlock the cached public keys are checked against the master. Content scripts are untrusted relative to the background: what they can write in `chrome.storage.local` (Trusted hubs, trusted HTTP origins, linked signers and their grants, signed-in sites) carries an HMAC keyed from the master, and an entry whose MAC fails is dropped.
+Passport sends pairing frames, delegation requests, and results only to trusted Hubs (allowlist plus the user's sealed Trusted hubs list) and to loopback apps. Passport keeps only the master xprv, sealed under the lock password (at least 12 characters; new seals use Argon2id when the linked core reports `ARGON2_MASTER`, else PBKDF2 with 600,000 iterations; an older seal is re-sealed with the active KDF on unlock); while unlocked it sits in `chrome.storage.session` (trusted contexts only) and is cleared on lock, by the popup's timer or by a background `chrome.alarms` alarm when the popup is closed. On unlock the cached public keys are checked against the master. Content scripts are untrusted relative to the background: what they can write in `chrome.storage.local` (Trusted hubs, linked signers and their grants, signed-in sites) carries an HMAC keyed from the master, and an entry whose MAC fails is dropped.
 
 ## Passport v2 sign-in
 Pages and Passport exchange canonical `fabric:<frame>` strings (whole signed AMP frames, checked with `@fabric/core` `decodeFabricUri`). Types: `PASSPORT_CHALLENGE` 0x4240, `PASSPORT_ASSERTION` 0x4241. Pages find Passport with a `PASSPORT_HELLO` handshake on a transferred port; Passport marks nothing on the page. Spec: `@fabric/core` `docs/PASSPORT.md`.
@@ -33,18 +33,18 @@ Passport, Hub, and GoonCitizen link as peers that each keep their own key and me
 **Basics coverage:** [`tests/adversarialEnvironment.basics.unit.ts`](tests/adversarialEnvironment.basics.unit.ts). Related: [`tests/fabricHubAllowlist.unit.ts`](tests/fabricHubAllowlist.unit.ts).
 
 ## Outstanding (PR #3 / RSI follow-ups)
-- **Page-world 402 fetch patch** — `installFabric402FetchInterceptor` runs in the isolated content script (sign-in messaging needs that world). Page `fetch` stays unpatched until a page-world injector lands. A 402 it sees is only reported; Passport's own popup shows and pays it (no in-page overlay, and pages can't ask Passport to pay).
-- **xpub in query strings** — wallet balance / history still use Hub `GET /services/bitcoin/xpub…` (Hub API shape); moving xpub into POST bodies needs coordinated Hub endpoints.
-- ~~**`@fabric/core` / `@fabric/http` pin hygiene**~~ — `package.json` tracks `FabricLabs/fabric#feature/locks` and `FabricLabs/fabric-http#feature/fomantic`. Lockfile SHAs **`984b874ba14771bc491588460c7168e3ebae5410`** / **`b87b1b00b0bc4f9cf5f173d0fd8f6d24339c140e`** (same pair in [docs/OUTSTANDING.md](docs/OUTSTANDING.md)). Bump with Hub / http; re-pin releases to those SHAs. `report:install` removes `package-lock.json` then `npm i --allow-git=all`.
+- **HTTP 402 invoices** — not seen in the release: the isolated content script cannot reach page `fetch`, and the background takes no payment message from content scripts. Passport never pays an invoice.
+- ~~**xpub in query strings**~~ — balance, history, and coins send xpubs in `POST` bodies.
+- **Redirects** — every request sets `redirect: 'error'`, so a peer or Hub cannot forward xpubs, credentials, or a sign-in handshake to another host or to an app on this computer. `tests/releaseHardening.unit.ts` checks each call.
+- **`@fabric/core` / `@fabric/http` pin hygiene** — both track `feature/bindings`. Lockfile SHAs start **`eb9ec6591327`** / **`db8468da41db`** (same pair in [docs/OUTSTANDING.md](docs/OUTSTANDING.md)). Bump with Hub / http; pin releases to those SHAs.
 - ~~**Cleartext production hub defaults**~~ — Passport allowlist matches `@fabric/http`: HTTPS-only network hubs; cleartext requires `opts.extra`. Loopback `http://` remains allowed.
-- **npm audit** — 0 findings, full and `--omit=dev` (2026-11-01), with three overrides (`minimatch`, `glob`, `page` → `path-to-regexp`) listed in [AUDIT.md](AUDIT.md) Known gaps #3. Prefer upstream bumps / careful overrides over `npm audit fix --force`. Re-check after each Fabric pin bump.
-- **Manifest net permissions** — `webRequest` / `declarativeNetRequest` remain declared for identity outband header rules (limited with `initiatorDomains` to requests made by pages on the trusted origin's host — Chrome also matches its subdomains, at any scheme or port); keep rule IDs and handlers in sync when changing outband behavior.
+- **npm audit** — 0 findings (2026-12-23), with the overrides listed in [AUDIT.md](AUDIT.md) Known gaps #3. CI runs it. Prefer upstream bumps / careful overrides over `npm audit fix --force`.
+- ~~**Manifest net permissions**~~ — `webRequest`, `declarativeNetRequest`, and `tabs` are removed.
 - **Large work-in-progress split** — keep identity / mesh / payments / packaging as stacked PRs when review tooling hits file limits.
 
 ## Already addressed (do not re-open without new evidence)
 - ~~Device-link `sessionId` not bound into attest messages~~ — superseded: device links are gone; linking is the delegation protocol's commit-then-reveal exchange. [AUDIT.md](AUDIT.md) #6.
 - ~~Mesh registration for any page~~ — `FABRIC_HUB_REGISTER_MESH` requires the sending tab's origin to equal the allowlisted hub it registers.
-- ~~Missing `fabric402FetchPatch` module~~ — present under `src/content/`.
 - ~~`deriveReceiveAddress` invalid index~~ — rejects non-integer / negative indexes before derivation.
 - ~~Fabric node UI-test harness hard-coded `:3044`~~ — `fabricNodeListRowRe` / `ensureHarnessFabricNodeActive` derive host:port from `baseURL`.
 - ~~`zip-dist` version / exec failures~~ — semver gate + `spawnSync` error handling.
@@ -56,7 +56,7 @@ Passport, Hub, and GoonCitizen link as peers that each keep their own key and me
 - ~~Activity timestamp domain~~ — finite non-negative only on write/read.
 
 ## Process
-1. `npm run test:unit` before merging identity / allowlist changes.
+1. `npm run typecheck` and `npm run test:unit` before merging identity / allowlist changes.
 2. Never commit mnemonics, `.pem` signing keys for store packages, or unlocked datastores. Chrome Web Store listing copy and graphics: [`docs/CHROME_WEB_STORE.md`](docs/CHROME_WEB_STORE.md).
 3. Treat every web origin as potentially malicious when requesting signatures.
 4. Prefer `npm ci` / keep `package-lock.json`; `npm run report:install` removes `package-lock.json` then `npm i --allow-git=all`.

@@ -34,14 +34,38 @@ test.describe('@fabric/passport Settings (deep)', () => {
       await page.getByRole('button', { name: /^All settings$/ }).click();
 
       await page.getByRole('button', { name: 'Bitcoin', exact: true }).click();
-      await expect(page.getByRole('heading', { name: /^Bitcoin Nodes$/i, level: 4 })).toBeVisible();
+      await expect(page.getByRole('heading', { name: /^Fabric edge nodes$/i, level: 4 })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Fabric edge nodes' }).getByText('hub-fabric-pub')).toBeVisible();
+      await expect(page.getByRole('heading', { name: /^Light clients \(SPV\)$/i, level: 4 })).toBeVisible();
+      const spv = page.getByRole('list', { name: 'Light clients' });
+      await expect(spv.getByText('https://mempool.space/api', { exact: true })).toBeVisible();
+      await expect(spv.getByText('https://blockstream.info/api', { exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: /^Bitcoin Core \(RPC\)$/i, level: 4 })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Bitcoin Core RPC nodes' }).getByText('playnet-regtest')).toBeVisible();
       await page.getByRole('button', { name: /^All settings$/ }).click();
 
       await page.getByRole('button', { name: 'Fabric', exact: true }).click();
-      await expect(page.getByRole('heading', { name: /^Fabric Nodes$/i, level: 4 })).toBeVisible();
-      await expect(page.getByText(/WebRTC data channels use the Hub WebSocket/i)).toBeVisible();
-      await expect(page.getByPlaceholder('https://hub.fabric.pub or http://127.0.0.1:3003')).toBeVisible();
+      await expect(page.getByRole('heading', { name: /^Fabric Relay$/i, level: 4 })).toBeVisible();
+      await expect(page.locator('.ui.radio.checkbox.checked').filter({ hasText: /^hub\.fabric\.pub$/ })).toBeVisible();
+      await expect(page.locator('.ui.radio.checkbox').filter({ hasText: /^localhost$/ })).toHaveCount(0);
+      await expect(page.getByText(/Turn on Developer Mode/i)).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Passport peer' })).toBeVisible();
+      await expect(page.getByText('Share my nickname with connected peers')).toBeVisible();
       await page.getByRole('button', { name: /^All settings$/ }).click();
+
+      await page.getByRole('button', { name: 'Developer', exact: true }).click();
+      await page.locator('.ui.toggle.checkbox').filter({ hasText: 'Developer Mode' }).click();
+      await page.getByRole('button', { name: /^All settings$/ }).click();
+      await page.getByRole('button', { name: 'Fabric', exact: true }).click();
+      await page.locator('.ui.radio.checkbox').filter({ hasText: /^localhost$/ }).click();
+      await expect(page.getByText('http://localhost:8080', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: /Register background mesh/i })).toBeVisible();
+      await page.getByRole('button', { name: /^All settings$/ }).click();
+      await expect(page.getByText('Relay: localhost:8080')).toBeVisible();
+      await page.getByRole('button', { name: 'Developer', exact: true }).click();
+      await page.locator('.ui.toggle.checkbox').filter({ hasText: 'Developer Mode' }).click();
+      await page.getByRole('button', { name: /^All settings$/ }).click();
+      await expect(page.getByText('Relay: hub.fabric.pub')).toBeVisible();
 
       await page.getByRole('button', { name: 'Security', exact: true }).click();
       await expect(page.getByRole('heading', { name: /^Security & privacy$/i, level: 4 }).first()).toBeVisible();
@@ -69,7 +93,7 @@ test.describe('@fabric/passport Settings (deep)', () => {
 
       await page.getByRole('button', { name: /^All settings$/ }).click();
       await page.getByRole('button', { name: /^Back$/ }).click();
-      await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
+      await expect(page.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible();
     } finally {
       await page.close();
     }

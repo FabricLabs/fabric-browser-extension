@@ -45,8 +45,7 @@ Use a minimal local server (backed by `@fabric/http`) that serves the **compiled
 3. **Popup UI in a normal tab** (no `chrome-extension://` URL): open `http://127.0.0.1:3003/popup.html` (or set `PORT` — e.g. `PORT=3044` matches `playwright.config.ts` / `npm run test:ui`). `IdentityManager` falls back when `chrome.storage` is missing so you can click through the UI; persistence only works inside the real extension popup.
 4. **Content script harness:** open `http://127.0.0.1:3003/test.html` on the same port as step 3.
 5. Validate on `test.html`:
-   - `window.fabricExtension`
-   - `window.fabricExtension.chrome.runtime.sendMessage({ type: 'FABRIC_ACTION' }, console.log)` → response includes `success: true` and `source: 'local-test-server'`.
+   - Passport answers a `PASSPORT_HELLO` posted with a `MessagePort` (see `tests/extension.test.ts`). It writes nothing to the page and answers no third-party frame.
 
 ### Remote Hub (localhost:8080) mesh integration
 With **`@fabric/http` `npm run sample:hub`** (or a full **@fabric/hub** on the same port) running, the extension can be tested against that origin’s `hub-mesh-bridge` page and the same `postMessage` contract as the built-in harness. Port **8080** is the default for `test:ui:mesh-remote` if you do not set `FABRIC_HUB_BASE_URL` yourself.
@@ -59,14 +58,6 @@ This runs only **`tests/ui/hub-remote-mesh-bridge.spec.ts`**, which calls **Regi
 The content script is matched on both **`http://localhost:*`** and **`http://127.0.0.1:*`** (`src/manifest.json`) so loopback dev servers on either host receive the bridge.
 
 The default **`npm run test:ui`** includes a **skipped** placeholder for the remote suite when `FABRIC_HUB_BASE_URL` is not set, so you can see the opt-in in the report.
-
-### Trusted Hub HTTP: `X-Fabric-Identity` + traffic metrics
-After **Connect & register** succeeds (same flow that calls `GetNetworkStatus` and `RegisterWebRTCPeer` with your public key), the extension records that node’s **origin** in `fabric_trusted_http_origins` (a list sealed with an HMAC keyed from the unlocked master, like the Trusted hubs list; while Passport is locked, or if anything else wrote it, it counts as empty) and the service worker:
-
-- Injects **`X-Fabric-Identity`** on normal document/asset/XHR requests to those origins only, and only when pages on that origin's host make them (`declarativeNetRequest` `initiatorDomains`, rule ids 100–199), so a site on another domain loading it learns nothing. Chrome matches `initiatorDomains` by host, so a page on a subdomain of that host (or on the same host at another scheme or port) also causes the header to be sent; trust only origins whose subdomains you trust too. Value is the same **`id1…` bech32m** string as the Passport UI (x-only witness + `id` HRP, see `src/utils/fabricIdentityBech32.ts`); stored `id` is reused when it already decodes as bech32m. **No xprv** — public material in line with `RegisterWebRTCPeer`.
-- Observes **`webRequest`** for **rough** stats (request count + `Content-Length` sums) on the same origins; in-memory until the service worker restarts. **`chrome.runtime.sendMessage({ type: 'GET_FABRIC_TRAFFIC_METRICS' })`** returns `{ origins, byOrigin }` for a future settings UI.
-
-This is **off** for every other site. `@fabric/http` with `cors: true` allows the header in CORS preflight (`x-fabric-identity`).
 
 ### Shared identity across two origins (proof in tests)
 **`tests/ui/two-origin-identity.spec.ts`** logs in with the standard test seed, records the **truncated xpub** on identity detail, opens **`/test.html`** on both **`http://localhost:3044`** and **`http://127.0.0.1:3044`** (different origins, same port), then confirms the xpub line is **unchanged**. That is the same wallet profile in one extension — not two separate identities per site.
@@ -112,7 +103,7 @@ Settings → **Linked signers** links Passport with other key holders: Fabric Hu
 A linked signer asks with a `DELEGATION_REQUEST` that wraps the exact frame to sign. Passport shows it as a notification (and on the badge); the user opens it, sees the site or shared wallet it is for, and signs or declines. The answer is a `DELEGATION_RESULT`. Apps on this computer are reached on loopback (`/services/delegation/*`); others through a trusted Hub's rendezvous (`/delegations`) and mailbox (`/services/delegation/mailbox`). Records of linked signers and what they may ask carry an HMAC keyed from the unlocked master. Code: `src/background/delegation.ts`, `src/UIElements/LinkedSignersPanel.tsx`, `src/UIElements/PairingPrompt.tsx`, `src/UIElements/DelegationRequestPrompt.tsx`.
 
 ### HTTP 402 payments
-When a page reports HTTP 402 with a Lightning invoice (`X-Fabric-Payment-Request` or an L402 challenge), Passport queues one request per site, shows a notification and the badge, and the popup shows the site, the amount named in the invoice, and Copy or Open in Lightning wallet. A page can't draw Passport's payment UI or ask it to pay.
+Not active in the release. The popup can show a queued invoice (site, amount, Copy, Open in Lightning wallet), but nothing feeds that queue: the content script cannot see a page's own `fetch`, so a page-world reporter has to land first. Passport never pays an invoice itself.
 
 ### Federations (multisig)
 Wallet → **Federations** makes Passport a member of named federations; **Shared wallet with linked signers** makes a majority-threshold one from the cosigner keys your linked signers granted and sends each its invitation as a delegation request. These are the same k-of-n Taproot vaults Hubs run (`@fabric/core` `types/federation`): create one with other Passports and/or the active Hub, join invitations, request a payment, and sign others' requests with the account's cosigner key (`m/87'/B'/n'/0/0`). Every withdrawal PSBT is rebuilt from the vault and checked against its request id before signing. Passport has no Fabric peer, so the active Hub carries its signed `CONTRACT_MESSAGE` frames (`/services/federations/messages`, relayed to the mesh) and reads the vault (`/services/federations/:id/vault`); the Hub is trusted for delivery only. In a federation without that Hub, the member whose signature completes the threshold finalizes and posts the transaction (`/services/federations/:id/transactions`). Code: `src/services/federations.ts`, `src/UIElements/FederationsPanel.tsx`. GoonCitizen's `FederationContractInvite` is a group invitation, joined in GoonCitizen.

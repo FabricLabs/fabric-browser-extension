@@ -19,6 +19,11 @@ export default function SiteName (props: { site: SiteView }): React.ReactElement
         <span style={{ opacity: 0.6 }}>{site.port}</span>
         {site.firstSeen ? <Label size="mini" color="yellow" style={{ marginLeft: '0.5em' }}>New site</Label> : null}
       </div>
+      {site.firstSeen ? (
+        <p style={{ fontSize: '0.85em', margin: '0.35em 0 0' }}>
+          You have not signed in to this site before.
+        </p>
+      ) : null}
       {site.lookalike ? (
         <Message warning size="small">
           This is <strong>{site.registrable}</strong>, not <strong>{site.lookalike}</strong>. Look-alike

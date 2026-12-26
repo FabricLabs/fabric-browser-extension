@@ -44,6 +44,7 @@ async function fetchJsonPost (url: string, body: Record<string, unknown>): Promi
         'Content-Type': 'application/json'
       },
       body: JSON.stringify(body),
+      redirect: 'error',
       signal: controller.signal
     });
     let data: unknown = {};

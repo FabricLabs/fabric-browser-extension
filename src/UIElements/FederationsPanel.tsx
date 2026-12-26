@@ -134,7 +134,7 @@ export default function FederationsPanel (props: FederationsPanelProps) {
     return <Message warning size='small' content='This Passport build has no Federation support (it needs a newer @fabric/core).' />;
   }
   if (!hubBase) {
-    return <Message info size='small' content='Choose an active Fabric Hub (Settings → Fabric Nodes): it carries federation messages for Passport.' />;
+    return <Message info size='small' content='Choose a Fabric Relay (Settings → Fabric): it carries federation messages for Passport.' />;
   }
   if (!privateKeyHex) {
     return <Message info size='small' content='Unlock this identity to use federations; its key signs as a member.' />;

@@ -4,10 +4,13 @@ import React from 'react';
 import { Icon } from 'semantic-ui-react';
 
 export type SettingsSectionId =
+  | 'accounts'
+  | 'peers'
   | 'lock'
   | 'security'
   | 'bitcoin'
   | 'fabric'
+  | 'developer'
   | 'pages'
   | 'budget'
   | 'about';
@@ -16,16 +19,18 @@ export type SettingsMenuItem = {
   id: SettingsSectionId;
   title: string;
   blurb: string;
-  icon: 'lock' | 'shield alternate' | 'bitcoin' | 'sitemap' | 'file alternate outline' | 'bolt' | 'info circle';
+  icon: 'id badge' | 'world' | 'lock' | 'shield alternate' | 'bitcoin' | 'sitemap' | 'code' | 'file alternate outline' | 'bolt' | 'info circle';
 };
 
 type Props = {
   items: SettingsMenuItem[];
   onOpen: (id: SettingsSectionId) => void;
+  /** The open section, highlighted (full-page layout). */
+  active?: SettingsSectionId | null;
 };
 
 export default function SettingsMenu (props: Props): React.ReactElement {
-  const { items, onOpen } = props;
+  const { items, onOpen, active } = props;
 
   return (
     <nav className="passport-settings-menu" aria-label="Settings sections">
@@ -34,6 +39,8 @@ export default function SettingsMenu (props: Props): React.ReactElement {
           key={item.id}
           type="button"
           aria-label={item.title}
+          aria-current={active === item.id ? 'page' : undefined}
+          className={active === item.id ? 'active' : undefined}
           onClick={() => onOpen(item.id)}
         >
           <Icon

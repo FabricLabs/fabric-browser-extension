@@ -7,6 +7,7 @@
  */
 
 import { test, expect } from './extension.fixtures';
+import { waitForPassport } from './helpers/passportHello';
 import { loginWithTestMnemonic, openExtensionPopup } from './helpers/popupAuth';
 import { openFirstIdentityInList, readDisplayedXpubLine } from './helpers/identityXpubLine';
 
@@ -31,21 +32,15 @@ test.describe('Shared identity across two site origins (same seed)', () => {
       await openFirstIdentityInList(popup);
       const xpubBefore = await readDisplayedXpubLine(popup);
       await popup.getByRole('button', { name: /^Back$/ }).click();
-      await expect(popup.getByText('Accounts', { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(popup.getByRole('toolbar', { name: 'Wallet and peer shortcuts' })).toBeVisible({ timeout: 15000 });
 
       const pLocal = await context.newPage();
       const pLo = await context.newPage();
       try {
         await pLocal.goto(`${baseURL as string}/test.html`, { waitUntil: 'domcontentloaded' });
-        await pLocal.waitForFunction(
-          () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-          { timeout: 20000 }
-        );
+        await waitForPassport(pLocal);
         await pLo.goto(`${originOther}/test.html`, { waitUntil: 'domcontentloaded' });
-        await pLo.waitForFunction(
-          () => document.documentElement?.getAttribute('data-fabric-passport') != null,
-          { timeout: 20000 }
-        );
+        await waitForPassport(pLo);
         expect(
           new URL(pLocal.url()).origin,
           'harness page and second tab use different hosts for cross-origin check'
@@ -56,7 +51,7 @@ test.describe('Shared identity across two site origins (same seed)', () => {
       }
 
       await openExtensionPopup(popup, extensionId);
-      await expect(popup.getByText('Accounts', { exact: true }).first()).toBeVisible({ timeout: 20000 });
+      await expect(popup.getByRole('toolbar', { name: 'Wallet and peer shortcuts' }).first()).toBeVisible({ timeout: 20000 });
       await openFirstIdentityInList(popup);
       const xpubAfter = await readDisplayedXpubLine(popup);
 

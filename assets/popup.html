@@ -1,31 +1,29 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta http-equiv="X-UA-Compatible" content="IE=edge">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>@fabric/passport</title>
-  <style>
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width,initial-scale=1"><title>@fabric/passport</title><style>/*
+     * The popup is 400px wide and as tall as the screen it shows (Chrome caps
+     * a popup at 600px and scrolls past that). Chrome sizes a popup to its
+     * page, so nothing here may pin the page to the window's height:
+     * Semantic UI's `html { height: 100% }` would keep a taller screen's
+     * height after moving to a shorter one. A fixed overlay adds no height, so
+     * the lock screen replaces the app instead of covering it, and an open
+     * modal sets the page's minimum height (`popup/index.tsx`).
+     *
+     * Opened in a tab (wider than the popup), the page fills the window.
+     */
     html, body {
-      width: 100%;
-      height: 100%;
       margin: 0;
       padding: 0;
-      background-color: #1b1c1d;
+      height: auto !important;
+      background-color: #1b1c1d !important;
     }
     body {
       width: 400px;
-      min-height: 300px;
     }
     #fabric-root {
       width: 100%;
-      height: 100%;
-      display: flex;
-      flex-direction: column;
     }
-  </style>
-<script defer src="/js/vendors.8702561128814603fd51.js"></script><script defer src="/js/popup.5d8223f2266ca7539408.js"></script><link href="/css/vendors.css" rel="stylesheet"><link href="/css/popup.css" rel="stylesheet"></head>
-<body>
-  <div id="fabric-root"></div>
-</body>
-</html>
+    @media (min-width: 520px) {
+      body {
+        width: auto;
+        min-height: 100vh !important;
+      }
+    }</style><script defer="defer" src="/js/vendors.25ccba428db00400de19.js"></script><script defer="defer" src="/js/646.19d88ceff257f8212738.js"></script><script defer="defer" src="/js/popup.156fd69d61f45dd57959.js"></script><link href="/css/vendors.css" rel="stylesheet"><link href="/css/popup.css" rel="stylesheet"></head><body><div id="fabric-root"></div></body></html>

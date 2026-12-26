@@ -70,6 +70,10 @@ export const FABRIC_RUNTIME_PASSPORT_PEER_CALL = 'FABRIC_RUNTIME_PASSPORT_PEER_C
 export const FABRIC_RUNTIME_PASSPORT_PEER_CLOSE = 'FABRIC_RUNTIME_PASSPORT_PEER_CLOSE';
 export const FABRIC_RUNTIME_PASSPORT_PEER_AUTHORIZE = 'FABRIC_RUNTIME_PASSPORT_PEER_AUTHORIZE';
 
+/** Runtime messages: popup → background, to list and end open peer sessions (Peers page). */
+export const FABRIC_RUNTIME_PEER_SESSIONS_LIST = 'FABRIC_RUNTIME_PEER_SESSIONS_LIST';
+export const FABRIC_RUNTIME_PEER_SESSIONS_END = 'FABRIC_RUNTIME_PEER_SESSIONS_END';
+
 /** chrome.storage.session key: private session keys of pending peer sign-ins, by request id (never listed to the popup). */
 export const FABRIC_PASSPORT_PEER_KEYS_KEY = 'fabric_passport_peer_keys';
 

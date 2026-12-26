@@ -53,7 +53,7 @@ export type LocalDelegate = {
 const PUBKEY = /^0[23][0-9a-f]{64}$/;
 
 function defaultFetch (): FetchLike {
-  return (input, init) => fetch(input, init);
+  return (input, init) => fetch(input, { ...init, redirect: 'error' });
 }
 
 /** Loopback `http(s)://host:port` only (`localhost`, `127.0.0.1`, `[::1]`). */
@@ -143,6 +143,7 @@ async function call (url: string, init: RequestInit & { timeoutMs?: number; fetc
       headers,
       cache: 'no-store',
       credentials: 'omit',
+      redirect: 'error',
       signal: controller ? controller.signal : undefined
     }));
     const json = await res.json().catch(() => ({})) as Record<string, unknown>;

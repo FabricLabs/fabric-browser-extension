@@ -134,12 +134,14 @@ export class FederationMember {
     this.secret = Buffer.from(hex, 'hex');
     this.hubBase = String(opts.hubBase || '').replace(/\/+$/, '');
     if (!/^https?:\/\//.test(this.hubBase)) throw new Error('choose a Hub to carry federation messages');
-    this.fetchImpl = opts.fetch || ((url, init) => fetch(url, init) as any);
+    this.fetchImpl = opts.fetch || ((url, init) => fetch(url, { ...init, redirect: 'error' }) as any);
     this.now = opts.now || (() => Date.now());
     const saved = opts.state;
     const fresh = !saved || saved.type !== 'PassportFederations' || saved.pubkey !== this.pubkey;
     this.state = fresh
-      ? { type: 'PassportFederations', version: 1, pubkey: this.pubkey, hubBase: this.hubBase, cursor: 0, records: {} }
+      ? {
+        type: 'PassportFederations', version: 1, pubkey: this.pubkey, hubBase: this.hubBase, cursor: 0, records: {}
+      }
       : { ...saved, records: { ...saved.records } };
     // Mailbox sequence numbers belong to one Hub.
     if (this.state.hubBase !== this.hubBase) {
@@ -223,6 +225,21 @@ export class FederationMember {
       }
     }
     return { received, rejected };
+  }
+
+  /** Whether this member already holds the federation an invitation frame names. */
+  knowsInvite (uri: string): boolean {
+    try {
+      const decoded = core.fabricUri.decodeFabricUri(uri, { allowedTypes: ['CONTRACT_MESSAGE'] });
+      if (!decoded || !decoded.ok || !decoded.signed || !decoded.author) return false;
+      const body = JSON.parse(String(decoded.message.data || ''));
+      if (!core.Federation.isMessage(body) || body.type !== messageTypes().invite) return false;
+      const descriptor = core.Federation.verifyInvite(body, String(decoded.author).toLowerCase());
+      return !!this.state.records[core.Federation.descriptorId(descriptor)];
+    } catch (err: unknown) {
+      swallowNonFatal('federations-knows-invite', err);
+      return false;
+    }
   }
 
   /**
@@ -557,10 +574,13 @@ export async function loadFederationMember (hubBase: string, privateKeyHex: stri
   return state ? new FederationMember({ hubBase, privateKeyHex, state }) : probe;
 }
 
-export async function saveFederationMember (member: FederationMember): Promise<void> {
+/** Save the member's state; false when storage refused it (nothing was saved). */
+export async function saveFederationMember (member: FederationMember): Promise<boolean> {
   try {
     await chrome.storage.local.set({ [STORAGE_PREFIX + member.pubkey]: member.export() });
+    return true;
   } catch (err: unknown) {
     swallowNonFatal('federations-save', err);
+    return false;
   }
 }

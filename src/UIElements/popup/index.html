@@ -6,22 +6,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>@fabric/passport</title>
   <style>
+    /*
+     * The popup is 400px wide and as tall as the screen it shows (Chrome caps
+     * a popup at 600px and scrolls past that). Chrome sizes a popup to its
+     * page, so nothing here may pin the page to the window's height:
+     * Semantic UI's `html { height: 100% }` would keep a taller screen's
+     * height after moving to a shorter one. A fixed overlay adds no height, so
+     * the lock screen replaces the app instead of covering it, and an open
+     * modal sets the page's minimum height (`popup/index.tsx`).
+     *
+     * Opened in a tab (wider than the popup), the page fills the window.
+     */
     html, body {
-      width: 100%;
-      height: 100%;
       margin: 0;
       padding: 0;
-      background-color: #1b1c1d;
+      height: auto !important;
+      background-color: #1b1c1d !important;
     }
     body {
       width: 400px;
-      min-height: 300px;
     }
     #fabric-root {
       width: 100%;
-      height: 100%;
-      display: flex;
-      flex-direction: column;
+    }
+    @media (min-width: 520px) {
+      body {
+        width: auto;
+        min-height: 100vh !important;
+      }
     }
   </style>
 </head>

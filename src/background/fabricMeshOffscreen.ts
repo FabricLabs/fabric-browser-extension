@@ -12,12 +12,22 @@ import {
 } from '../fabric/fabricWebRTCPeering';
 import { tryParseNotifiableFabricFrame } from '../fabric/fabricWireNotify';
 import { swallowNonFatal } from '../utils/nonFatal';
+import {
+  PassportMeshPeer, type LocalContractSummary, type MeshChannelBinding, type PassportMeshPeerStatus
+} from '../fabric/passportMeshPeer';
+import type { MeshKeyMaterial } from '../fabric/meshKey';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const channelCore = require('../utils/loadFabricChannelSession');
 
 type MeshToBgMessage =
   | { type: 'MESH_READY' }
   | { type: 'MESH_SIGNALING'; event: 'open' | 'close' | 'error' | 'message'; hubAddress: string; detail?: string }
-  | { type: 'MESH_PEER'; event: 'connected' | 'disconnected'; peerId: string; hubAddress: string }
-  | { type: 'FABRIC_NODE_MESSAGE'; nodeAddress: string; messageType: string; payload: Record<string, unknown>; author: string | null };
+  | { type: 'MESH_PEER'; event: 'connected' | 'disconnected' | 'refused'; peerId: string; pubkey?: string | null; reason?: string; hubAddress: string }
+  | { type: 'FABRIC_NODE_MESSAGE'; nodeAddress: string; messageType: string; payload: Record<string, unknown>; author: string | null }
+  | { type: 'MESH_STATUS'; status: MeshStatus };
+
+export type MeshStatus = PassportMeshPeerStatus & { peerId: string | null; hubAddress: string | null; open: number };
 
 function notifyBg (msg: MeshToBgMessage): void {
   try {
@@ -50,10 +60,43 @@ interface PeerEntry {
 const peers = new Map<string, PeerEntry>();
 const MAX_MESH_PEERS = 5;
 
-function newPeerId (): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+/** Passport's Fabric peer: the local contract's view of this mesh. */
+const localPeer = new PassportMeshPeer();
+
+function openChannels (): number {
+  let n = 0;
+  for (const [, entry] of peers) if (entry.dc && entry.dc.readyState === 'open') n += 1;
+  return n;
+}
+
+function pushStatus (): void {
+  notifyBg({ type: 'MESH_STATUS', status: meshStatus() });
+}
+
+function sendFrames (dc: RTCDataChannel, frames: Uint8Array[]): void {
+  for (const frame of frames) {
+    try {
+      dc.send(new Uint8Array(frame));
+    } catch (err: unknown) {
+      swallowNonFatal('mesh-peer-send', err);
+    }
+  }
+}
+
+/** DTLS fingerprints of a connection's local and remote SDP, or null until both are set. */
+function channelBinding (pc: RTCPeerConnection): MeshChannelBinding | null {
+  const sdpFingerprint = channelCore.channelSession && channelCore.channelSession.sdpFingerprint;
+  if (!sdpFingerprint) return null;
+  const local = pc.localDescription ? sdpFingerprint(pc.localDescription.sdp) : null;
+  const remote = pc.remoteDescription ? sdpFingerprint(pc.remoteDescription.sdp) : null;
+  return local && remote ? { localFingerprint: local, remoteFingerprint: remote } : null;
+}
+
+function dropChannel (peerId: string, reason: string): void {
+  notifyBg({
+    type: 'MESH_PEER', event: 'refused', peerId, reason, hubAddress: hubAddressActive || ''
+  });
+  meshDropPeerConnection(peerId);
 }
 
 function clearReconnect (): void {
@@ -124,7 +167,9 @@ function sendSignal (toPeerId: string, signal: object): void {
 const MAX_SEEN_FRAMES = 512;
 const seenFrames = new Set<string>();
 
+/** Two 32-bit FNV-style hashes of a frame, for the replay filter (not security). */
 function frameKey (b64: string): string {
+  /* eslint-disable no-bitwise -- 32-bit hash arithmetic */
   let a = 0x811c9dc5;
   let b = 0x01000193;
   for (let i = 0; i < b64.length; i++) {
@@ -132,6 +177,7 @@ function frameKey (b64: string): string {
     a = Math.imul(a ^ c, 0x01000193) >>> 0;
     b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
   }
+  /* eslint-enable no-bitwise */
   return `${b64.length}:${a.toString(16)}:${b.toString(16)}`;
 }
 
@@ -169,54 +215,64 @@ function attachDataChannel (peerId: string, dc: RTCDataChannel, entry: PeerEntry
   entry.dc = dc;
   dc.binaryType = 'arraybuffer';
   dc.onopen = () => {
-    notifyBg({
-      type: 'MESH_PEER',
-      event: 'connected',
-      peerId,
-      hubAddress: hubAddressActive || ''
-    });
+    // Nothing on this channel counts until both sides signed and checked the
+    // core session handshake, bound to this connection's DTLS fingerprints.
+    const offer = localPeer.open(peerId, channelBinding(entry.pc));
+    if (!offer.length) {
+      dropChannel(peerId, 'no mesh key or no DTLS fingerprints');
+      return;
+    }
+    sendFrames(dc, offer);
+    pushStatus();
   };
   dc.onclose = () => {
-    notifyBg({
-      type: 'MESH_PEER',
-      event: 'disconnected',
-      peerId,
-      hubAddress: hubAddressActive || ''
-    });
+    const pubkey = localPeer.peerOn(peerId);
+    localPeer.closeChannel(peerId);
+    pushStatus();
+    if (pubkey) {
+      notifyBg({
+        type: 'MESH_PEER', event: 'disconnected', peerId, pubkey, hubAddress: hubAddressActive || ''
+      });
+    }
   };
   dc.onmessage = (ev) => {
     try {
       const data = ev.data;
-      if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-        const u8 = data instanceof ArrayBuffer
-          ? new Uint8Array(data)
-          : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-        const b64 = bufferToBase64(u8);
-        if (!markFrameSeen(b64)) return;
-        // Prefer CONTRACT_MESSAGE / fabric-message fan-out to Hub → Fabric TCP.
-        relayFromWebRTC('fabric-message', b64);
-        const parsed = tryParseNotifiableFabricFrame(data);
-        if (parsed) {
+      if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) return;
+      const u8 = data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      const got = localPeer.receive(peerId, u8);
+      if (got.kind === 'refused') {
+        dropChannel(peerId, got.reason);
+        pushStatus();
+        return;
+      }
+      if (got.kind === 'handshake') {
+        sendFrames(dc, got.send);
+        if (got.established) {
+          pushStatus();
           notifyBg({
-            type: 'FABRIC_NODE_MESSAGE',
-            nodeAddress: hubAddressActive || '',
-            messageType: parsed.messageType,
-            payload: parsed.payload,
-            author: parsed.author ?? null
+            type: 'MESH_PEER', event: 'connected', peerId, pubkey: got.established, hubAddress: hubAddressActive || ''
           });
         }
         return;
       }
-      if (typeof data === 'string') {
-        let payload: Record<string, unknown> | null = null;
-        try {
-          payload = JSON.parse(data) as Record<string, unknown>;
-        } catch (_) {
-          return;
-        }
-        if (payload && payload.type === 'fabric-message' && typeof payload.data === 'string' && markFrameSeen(payload.data)) {
-          relayFromWebRTC('fabric-message', payload.data);
-        }
+      if (got.kind === 'ignored') return;
+      if (got.kind === 'alias') pushStatus();
+      // From a peer that proved its key: pass on once.
+      const b64 = bufferToBase64(u8);
+      if (!markFrameSeen(b64)) return;
+      relayFromWebRTC('fabric-message', b64);
+      const parsed = tryParseNotifiableFabricFrame(data);
+      if (parsed) {
+        notifyBg({
+          type: 'FABRIC_NODE_MESSAGE',
+          nodeAddress: hubAddressActive || '',
+          messageType: parsed.messageType,
+          payload: parsed.payload,
+          author: parsed.author ?? null
+        });
       }
     } catch (err: unknown) {
       swallowNonFatal('mesh-dc-message', err);
@@ -256,6 +312,7 @@ function ensurePeer (peerId: string, initiator: boolean): PeerEntry | null {
 
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      localPeer.closeChannel(peerId);
       peers.delete(peerId);
     }
   };
@@ -423,16 +480,56 @@ export function stopMeshSignaling (): void {
       swallowNonFatal('mesh-pc-close', err);
     }
   }
+  for (const [peerId] of peers) localPeer.closeChannel(peerId);
   peers.clear();
+  pushStatus();
+}
+
+/**
+ * Hands the peer the local contract summary (or clears it). When sharing
+ * just turned on, the alias frame goes to peers that are already connected.
+ */
+export function meshSetLocalContract (summary: LocalContractSummary | null): void {
+  const frames = localPeer.setLocalContract(summary);
+  if (frames.length) {
+    for (const [peerId, entry] of peers) {
+      if (entry.dc && entry.dc.readyState === 'open' && localPeer.peerOn(peerId)) sendFrames(entry.dc, frames);
+    }
+  }
+  pushStatus();
+}
+
+/**
+ * Sets (or clears, on lock) the mesh key. The mesh runs only with one: its
+ * x-only pubkey is the id this Passport registers under, and it signs every
+ * session handshake.
+ */
+export function meshSetMeshKey (material: MeshKeyMaterial | null): void {
+  const before = localPeer.id;
+  localPeer.setMeshKey(material);
+  if (localPeer.id === before) return;
+  const hub = hubAddressActive;
+  if (hub && localPeer.id) startMeshSignaling(hub);
+  else if (!localPeer.id) {
+    stopMeshSignaling();
+    hubAddressActive = hub;
+  }
 }
 
 export function startMeshSignaling (hubAddress: string): void {
   stopMeshSignaling();
   hubAddressActive = hubAddress;
-  localPeerId = newPeerId();
+  localPeerId = localPeer.id;
+  if (!localPeerId) {
+    // Locked: no key to sign the handshake with. Starts again with the key.
+    pushStatus();
+    return;
+  }
   const url = fabricSignalingWebSocketUrl(hubAddress, '/');
   if (!url) {
-    notifyBg({ type: 'MESH_SIGNALING', event: 'error', hubAddress, detail: 'Invalid hub address' });
+    notifyBg({
+      type: 'MESH_SIGNALING', event: 'error', hubAddress, detail: 'Invalid hub address'
+    });
     return;
   }
 
@@ -485,6 +582,7 @@ export function meshEnsurePeerConnection (peerId: string): RTCPeerConnection | n
 
 export function meshDropPeerConnection (peerId: string): void {
   const entry = peers.get(peerId);
+  localPeer.closeChannel(peerId);
   if (entry) {
     try {
       entry.pc.close();
@@ -504,8 +602,8 @@ export function meshPublishFabricWire (wireBase64: string, originalType = 'fabri
   let sent = 0;
   try {
     const raw = Uint8Array.from(atob(wireBase64), (c) => c.charCodeAt(0));
-    for (const [, entry] of peers) {
-      if (entry.dc && entry.dc.readyState === 'open') {
+    for (const [peerId, entry] of peers) {
+      if (entry.dc && entry.dc.readyState === 'open' && localPeer.peerOn(peerId)) {
         entry.dc.send(raw);
         sent += 1;
       }
@@ -534,10 +632,11 @@ export function meshPublishInventoryRequest (body: { offerBtc?: boolean; merkleR
   }
 }
 
-export function meshStatus (): { peerId: string | null; peers: number; hubAddress: string | null } {
+export function meshStatus (): MeshStatus {
   return {
+    ...localPeer.status(),
     peerId: localPeerId,
-    peers: peers.size,
-    hubAddress: hubAddressActive
+    hubAddress: hubAddressActive,
+    open: openChannels()
   };
 }

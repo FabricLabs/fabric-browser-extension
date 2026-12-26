@@ -1,21 +1,20 @@
 'use strict';
 
-import { FABRIC_MESH_HUB_REGISTRATION_KEY, FABRIC_STATE_STORAGE_KEY } from '../constants/fabricExtension';
-import { privateGet } from '../utils/privateStore';
+import {
+  FABRIC_MESH_HUB_REGISTRATION_KEY,
+  FABRIC_MESH_LOCAL_CONTRACT_KEY,
+  FABRIC_STATE_STORAGE_KEY
+} from '../constants/fabricExtension';
+import { privateGet, privateRemove } from '../utils/privateStore';
 import { handleFabricRuntimeMessage } from './fabricBackgroundRuntimeMessages';
 import { forgetParticipant, registerDelegationBackground } from './delegation';
 import { readFabricActivityMs } from '../utils/fabricActivityStorage';
 import { forgetMaster, PASSPORT_MASTER_SESSION_KEY } from '../utils/passportVault';
+import { deriveMeshKey, meshHandshakeAvailable, type MeshKeyMaterial } from '../fabric/meshKey';
 import { dropSignInsOnLock, dropTabPending } from './fabricSiteLoginRuntime';
-import { initIdentityOutband } from './identityOutband';
 import { swallowNonFatal } from '../utils/nonFatal';
+import { isOffscreenMeshSender } from '../utils/meshPortSender';
 import { startFileStorage, tickFileStorage } from '../features/fileStorage';
-
-declare const __FABRIC_ACTION_DEBUG_URL__: string;
-const FABRIC_ACTION_DEBUG_URL =
-  typeof __FABRIC_ACTION_DEBUG_URL__ === 'string' && __FABRIC_ACTION_DEBUG_URL__.length
-    ? __FABRIC_ACTION_DEBUG_URL__
-    : 'http://localhost:3003/api/endpoint';
 
 type ExtendableEvent = Event & { waitUntil (p: Promise<unknown>): void };
 
@@ -49,7 +48,7 @@ function extractActiveFabricHub (state: unknown): string | null {
   const settings = s.settings as Record<string, unknown> | undefined;
   const nodes = settings?.fabricNodes as Array<{ isActive?: boolean; hubAddress?: string }> | undefined;
   if (!Array.isArray(nodes)) return null;
-  const active = nodes.find(n => n && n.isActive && typeof n.hubAddress === 'string');
+  const active = nodes.find((n) => n && n.isActive && typeof n.hubAddress === 'string');
   return active?.hubAddress ?? null;
 }
 
@@ -97,10 +96,41 @@ async function ensureOffscreenDocument (): Promise<void> {
   }
 }
 
+/** The local contract summary the popup left in session storage, or null. */
+async function readLocalContractSummary (): Promise<unknown> {
+  try {
+    if (!chrome.storage.session) return null;
+    const got = await chrome.storage.session.get(FABRIC_MESH_LOCAL_CONTRACT_KEY);
+    return got[FABRIC_MESH_LOCAL_CONTRACT_KEY] ?? null;
+  } catch (err: unknown) {
+    swallowNonFatal('mesh-local-contract', err);
+    return null;
+  }
+}
+
+/**
+ * The mesh key of the unlocked master, or null while locked. It never leaves
+ * the extension: the offscreen document keeps it in memory to sign the WebRTC
+ * session handshake (`src/fabric/meshKey.ts`).
+ */
+async function readMeshKey (): Promise<MeshKeyMaterial | null> {
+  try {
+    if (!chrome.storage.session || !meshHandshakeAvailable()) return null;
+    const got = await chrome.storage.session.get(PASSPORT_MASTER_SESSION_KEY);
+    const master = got[PASSPORT_MASTER_SESSION_KEY];
+    return typeof master === 'string' && master ? deriveMeshKey(master) : null;
+  } catch (err: unknown) {
+    swallowNonFatal('mesh-key', err);
+    return null;
+  }
+}
+
 async function syncMeshFromStorage (): Promise<void> {
   try {
     const hub = await extractMeshHubAddress();
     await ensureOffscreenDocument();
+    postToMesh({ type: 'SET_MESH_KEY', key: await readMeshKey() });
+    postToMesh({ type: 'SET_LOCAL_CONTRACT', summary: await readLocalContractSummary() });
     if (hub) postToMesh({ type: 'START_MESH', hubAddress: hub });
     else postToMesh({ type: 'STOP_MESH' });
   } catch (e: unknown) {
@@ -110,6 +140,11 @@ async function syncMeshFromStorage (): Promise<void> {
 
 function registerMeshPort (port: chrome.runtime.Port): void {
   if (port.name !== 'fabric-mesh-runtime') return;
+  if (!isOffscreenMeshSender(port.sender, chrome.runtime.id, chrome.runtime.getURL(OFFSCREEN_PATH))) {
+    console.warn('[FABRIC:BG] refused a mesh port from outside the offscreen document');
+    try { port.disconnect(); } catch (err: unknown) { swallowNonFatal('mesh-port-refuse', err); }
+    return;
+  }
   meshPort = port;
   port.onDisconnect.addListener(() => {
     meshPort = null;
@@ -120,7 +155,7 @@ function registerMeshPort (port: chrome.runtime.Port): void {
   flushMeshQueue();
 }
 
-export function registerFabricBackground (): void {
+export default function registerFabricBackground (): void {
   startFileStorage(postToMesh);
   const sw = globalThis as unknown as ExtensionServiceWorkerGlobal;
 
@@ -138,7 +173,6 @@ export function registerFabricBackground (): void {
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return handleFabricRuntimeMessage(message, sender, sendResponse, {
-      fabricActionDebugUrl: FABRIC_ACTION_DEBUG_URL,
       syncMeshFromStorage
     });
   });
@@ -189,8 +223,13 @@ export function registerFabricBackground (): void {
 
   if (chrome.storage.session && chrome.storage.session.onChanged) {
     chrome.storage.session.onChanged.addListener((changes) => {
+      const summary = changes[FABRIC_MESH_LOCAL_CONTRACT_KEY];
+      if (summary) postToMesh({ type: 'SET_LOCAL_CONTRACT', summary: summary.newValue ?? null });
       const master = changes[PASSPORT_MASTER_SESSION_KEY];
+      if (master) void readMeshKey().then((key) => postToMesh({ type: 'SET_MESH_KEY', key }));
       if (!master || (typeof master.newValue === 'string' && master.newValue)) return;
+      void chrome.storage.session.remove(FABRIC_MESH_LOCAL_CONTRACT_KEY)
+        .catch((err: unknown) => swallowNonFatal('mesh-local-contract-lock', err));
       void dropSignInsOnLock().catch((err: unknown) => swallowNonFatal('passport-lock-sessions', err));
     });
   }
@@ -237,5 +276,6 @@ export function registerFabricBackground (): void {
   });
 
   void syncMeshFromStorage();
-  initIdentityOutband();
+  // The list older builds kept for the removed identity header and traffic counts.
+  void privateRemove('fabric_trusted_http_origins').catch((err: unknown) => swallowNonFatal('trusted-origins-cleanup', err));
 }

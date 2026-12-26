@@ -4,8 +4,6 @@
 
 import { spawn } from 'node:child_process';
 
-process.env.FABRIC_ACTION_DEBUG_URL =
-  process.env.FABRIC_ACTION_DEBUG_URL || 'http://127.0.0.1:3044/api/endpoint';
 process.env.FABRIC_HUB_BASE_URL =
   process.env.FABRIC_HUB_BASE_URL || 'http://127.0.0.1:8080';
 
